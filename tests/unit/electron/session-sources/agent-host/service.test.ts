@@ -1152,5 +1152,40 @@ describe("AgentHostService session workspace, file preview, background stop, and
       params: { chat: server.chatUri, id: "shell-dev-1" },
     });
   });
+
+  it("renames both default and peer side chats and publishes updated catalog state", async () => {
+    const sideChatUri = "ahp-chat:/side-chat";
+    const { server, adapter, id } = await setup((s) => {
+      s.extraChats.set(sideChatUri, {
+        resource: sideChatUri,
+        title: "Original side chat",
+        status: 1,
+        modifiedAt: "2026-11-19T00:00:00.000Z",
+        turns: [],
+      } as ChatState);
+      s.session.chats = [
+        ...s.session.chats!,
+        { resource: sideChatUri, title: "Original side chat", status: 1, modifiedAt: "2026-11-19T00:00:00.000Z" },
+      ];
+    });
+
+    const catalogUpdates: string[][] = [];
+    adapter.on("catalog.updated", (snap) => {
+      if (snap.engineType === "copilot") {
+        catalogUpdates.push(snap.sessions.map((s) => s.title ?? ""));
+      }
+    });
+
+    await adapter.renameSession(id, "Renamed default chat");
+    expect((await adapter.getSession(id))?.title).toBe("Renamed default chat");
+
+    const sideId = nativeChatId(server.endpoint.source, sideChatUri);
+    const sideBefore = await adapter.getSession(sideId);
+    expect(sideBefore?.connection?.canRename).toBe(true);
+
+    await adapter.renameSession(sideId, "Renamed side chat");
+    expect((await adapter.getSession(sideId))?.title).toBe("Renamed side chat");
+    expect(catalogUpdates.at(-1)).toEqual(expect.arrayContaining(["Renamed default chat", "Renamed side chat"]));
+  });
 });
 

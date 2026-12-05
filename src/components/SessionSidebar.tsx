@@ -83,7 +83,11 @@ interface ProjectGroup {
 export function SessionSidebar(props: SessionSidebarProps) {
   const { t, locale } = useI18n();
   const [hoveredProject, setHoveredProject] = createSignal<string | null>(null);
-  const [editingSessionId, setEditingSessionId] = createSignal<string | null>(null);
+  const [editingTarget, setEditingTarget] = createSignal<{
+    scope: string;
+    sessionId: string;
+    openedAt: number;
+  } | null>(null);
   const [editingTitle, setEditingTitle] = createSignal("");
   const [pendingDeleteId, setPendingDeleteId] = createSignal<string | null>(null);
   const [searchQuery, setSearchQuery] = createSignal("");
@@ -152,12 +156,113 @@ export function SessionSidebar(props: SessionSidebarProps) {
     </svg>
   );
 
+  const isEditingRow = (scope: string, sessionId: string) =>
+    editingTarget()?.scope === scope && editingTarget()?.sessionId === sessionId;
+
+  const openRenameEditor = (scope: string, session: SessionInfo) => {
+    setEditingTarget({ scope, sessionId: session.id, openedAt: Date.now() });
+    setEditingTitle(session.title || "");
+  };
+
+  const closeRenameEditor = () => setEditingTarget(null);
+
+  const renderInlineRenameForm = (saveTitle: () => void, cancelEditing: () => void) => (
+    <form
+      class="flex items-center gap-1 w-full min-w-0"
+      onSubmit={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        saveTitle();
+      }}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <input
+        ref={(el) => {
+          el.focus();
+          el.select();
+          requestAnimationFrame(() => {
+            if (el.isConnected && document.activeElement !== el) {
+              el.focus();
+              el.select();
+            }
+          });
+        }}
+        type="text"
+        enterkeyhint="done"
+        data-testid="session-rename-input"
+        value={editingTitle()}
+        onInput={(e) => setEditingTitle(e.currentTarget.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.isComposing) {
+            e.preventDefault();
+            saveTitle();
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            cancelEditing();
+          }
+        }}
+        onBlur={(e) => {
+          if (!e.currentTarget.isConnected) return;
+          const target = editingTarget();
+          if (target && Date.now() - target.openedAt < 180) {
+            e.currentTarget.focus();
+            return;
+          }
+          saveTitle();
+        }}
+        autofocus
+        class="text-base sm:text-sm flex-1 min-w-0 px-1.5 py-0.5 bg-[var(--cm-surface)] dark:bg-[var(--cm-surface-3)] border border-blue-500 rounded outline-none text-gray-900 dark:text-gray-100"
+      />
+      <button
+        type="submit"
+        data-testid="session-rename-confirm"
+        title={t().common.confirm}
+        aria-label={t().common.confirm}
+        onPointerDown={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        }}
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          saveTitle();
+        }}
+        class="p-1 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10 rounded shrink-0 transition-colors"
+      >
+        <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M20 6 9 17l-5-5" />
+        </svg>
+      </button>
+      <button
+        type="button"
+        data-testid="session-rename-cancel"
+        title={t().common.cancel}
+        aria-label={t().common.cancel}
+        onPointerDown={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        }}
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          cancelEditing();
+        }}
+        class="p-1 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 hover:bg-gray-500/10 rounded shrink-0 transition-colors"
+      >
+        <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M18 6 6 18" />
+          <path d="m6 6 12 12" />
+        </svg>
+      </button>
+    </form>
+  );
+
   const buildSessionContextMenu = (
     session: SessionInfo,
     pinned: boolean,
     beginRename: () => void,
   ): { title: string; items: ContextMenuItem[] } | null => {
-    if (editingSessionId() === session.id) return null;
+    if (editingTarget()?.sessionId === session.id) return null;
     const items: ContextMenuItem[] = [
       {
         id: "copy-session-id",
@@ -715,12 +820,9 @@ export function SessionSidebar(props: SessionSidebarProps) {
                   const sessionStatus = () => props.getSessionStatus(session.id);
                   const isPinned = () => props.pinnedSessionIds?.has(session.id) ?? false;
                   const projectName = () => getProjectNameForSession(session);
-                  const isEditing = () => editingSessionId() === session.id;
+                  const isEditing = () => isEditingRow("active", session.id);
 
-                  const beginRename = () => {
-                    setEditingSessionId(session.id);
-                    setEditingTitle(session.title || "");
-                  };
+                  const beginRename = () => openRenameEditor("active", session);
 
                   const startEditing = (e: MouseEvent) => {
                     e.stopPropagation();
@@ -728,19 +830,15 @@ export function SessionSidebar(props: SessionSidebarProps) {
                   };
 
                   const saveTitle = () => {
+                    if (!isEditing()) return;
                     const newTitle = editingTitle().trim();
                     if (newTitle && newTitle !== session.title) {
                       props.onRenameSession(session.id, newTitle);
                     }
-                    setEditingSessionId(null);
+                    closeRenameEditor();
                   };
 
-                  const cancelEditing = () => setEditingSessionId(null);
-
-                  const handleKeyDown = (e: KeyboardEvent) => {
-                    if (e.key === "Enter" && !e.isComposing) saveTitle();
-                    else if (e.key === "Escape") cancelEditing();
-                  };
+                  const cancelEditing = () => closeRenameEditor();
 
                   const sessionMenuTrigger = createContextMenuTrigger(
                     () => buildSessionContextMenu(session, isPinned(), beginRename),
@@ -787,17 +885,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
                             </div>
                           }
                         >
-                          <input
-                            ref={(el) => requestAnimationFrame(() => { el.focus(); el.select(); })}
-                            type="text"
-                            value={editingTitle()}
-                            onInput={(e) => setEditingTitle(e.currentTarget.value)}
-                            onKeyDown={handleKeyDown}
-                            onBlur={saveTitle}
-                            autofocus
-                            class="text-sm w-full px-1 py-0.5 bg-[var(--cm-surface)] dark:bg-[var(--cm-surface-3)] border border-blue-500 rounded outline-none text-gray-900 dark:text-gray-100"
-                            onClick={(e) => e.stopPropagation()}
-                          />
+                          {renderInlineRenameForm(saveTitle, cancelEditing)}
                         </Show>
                       </div>
                       {/* Line 2: Project badge + Engine badge + Time */}
@@ -1132,12 +1220,9 @@ export function SessionSidebar(props: SessionSidebarProps) {
                             const isActive = () => session.id === props.currentSessionId;
                             const sessionStatus = () => props.getSessionStatus(session.id);
                             const isPinned = () => props.pinnedSessionIds?.has(session.id) ?? false;
-                            const isEditing = () => editingSessionId() === session.id;
+                            const isEditing = () => isEditingRow("default", session.id);
 
-                            const beginRename = () => {
-                              setEditingSessionId(session.id);
-                              setEditingTitle(session.title || "");
-                            };
+                            const beginRename = () => openRenameEditor("default", session);
 
                             const startEditing = (e: MouseEvent) => {
                               e.stopPropagation();
@@ -1145,19 +1230,15 @@ export function SessionSidebar(props: SessionSidebarProps) {
                             };
 
                             const saveTitle = () => {
+                              if (!isEditing()) return;
                               const newTitle = editingTitle().trim();
                               if (newTitle && newTitle !== session.title) {
                                 props.onRenameSession(session.id, newTitle);
                               }
-                              setEditingSessionId(null);
+                              closeRenameEditor();
                             };
 
-                            const cancelEditing = () => setEditingSessionId(null);
-
-                            const handleKeyDown = (e: KeyboardEvent) => {
-                              if (e.key === "Enter" && !e.isComposing) saveTitle();
-                              else if (e.key === "Escape") cancelEditing();
-                            };
+                            const cancelEditing = () => closeRenameEditor();
 
                             const sessionMenuTrigger = createContextMenuTrigger(
                               () => buildSessionContextMenu(session, isPinned(), beginRename),
@@ -1204,17 +1285,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
                                       </div>
                                     }
                                   >
-                                    <input
-                                      ref={(el) => requestAnimationFrame(() => { el.focus(); el.select(); })}
-                                      type="text"
-                                      value={editingTitle()}
-                                      onInput={(e) => setEditingTitle(e.currentTarget.value)}
-                                      onKeyDown={handleKeyDown}
-                                      onBlur={saveTitle}
-                                      autofocus
-                                      class="text-sm w-full px-1 py-0.5 bg-[var(--cm-surface)] dark:bg-[var(--cm-surface-3)] border border-blue-500 rounded outline-none text-gray-900 dark:text-gray-100"
-                                      onClick={(e) => e.stopPropagation()}
-                                    />
+                                    {renderInlineRenameForm(saveTitle, cancelEditing)}
                                   </Show>
                                 </div>
                                 <Show when={!isEditing()}>
@@ -1585,20 +1656,20 @@ export function SessionSidebar(props: SessionSidebarProps) {
                         const { local, worktreeGroups } = getWorktreeSessionGroups(dir, project.sessions);
                         const hasSubgroups = worktreeGroups.length > 0;
 
-                        const renderSessionList = (sessions: SessionInfo[]) => (
+                        const projectScope = `project:${project.projectID}`;
+                        const renderSessionList = (sessions: SessionInfo[], subgroupKey = "main") => {
+                          const listScope = `${projectScope}:${subgroupKey}`;
+                          return (
                           <For each={sessions}>
                         {(session) => {
                           const isActive = () =>
                             session.id === props.currentSessionId;
-                          const isEditing = () => editingSessionId() === session.id;
+                          const isEditing = () => isEditingRow(listScope, session.id);
                           const isPinned = () => props.pinnedSessionIds?.has(session.id) ?? false;
                           const sessionStatus = () =>
                             props.getSessionStatus(session.id);
 
-                          const beginRename = () => {
-                            setEditingSessionId(session.id);
-                            setEditingTitle(session.title || "");
-                          };
+                          const beginRename = () => openRenameEditor(listScope, session);
 
                           const startEditing = (e: MouseEvent) => {
                             e.stopPropagation();
@@ -1606,24 +1677,15 @@ export function SessionSidebar(props: SessionSidebarProps) {
                           };
 
                           const saveTitle = () => {
+                            if (!isEditing()) return;
                             const newTitle = editingTitle().trim();
                             if (newTitle && newTitle !== session.title) {
                               props.onRenameSession(session.id, newTitle);
                             }
-                            setEditingSessionId(null);
+                            closeRenameEditor();
                           };
 
-                          const cancelEditing = () => {
-                            setEditingSessionId(null);
-                          };
-
-                          const handleKeyDown = (e: KeyboardEvent) => {
-                            if (e.key === "Enter" && !e.isComposing) {
-                              saveTitle();
-                            } else if (e.key === "Escape") {
-                              cancelEditing();
-                            }
-                          };
+                          const cancelEditing = () => closeRenameEditor();
 
                           const sessionMenuTrigger = createContextMenuTrigger(
                             () => buildSessionContextMenu(session, isPinned(), beginRename),
@@ -1671,17 +1733,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
                                     </div>
                                   }
                                 >
-                                  <input
-                                    ref={(el) => requestAnimationFrame(() => { el.focus(); el.select(); })}
-                                    type="text"
-                                    value={editingTitle()}
-                                    onInput={(e) => setEditingTitle(e.currentTarget.value)}
-                                    onKeyDown={handleKeyDown}
-                                    onBlur={saveTitle}
-                                    autofocus
-                                    class="text-sm w-full px-1 py-0.5 bg-[var(--cm-surface)] dark:bg-[var(--cm-surface-3)] border border-blue-500 rounded outline-none text-gray-900 dark:text-gray-100"
-                                    onClick={(e) => e.stopPropagation()}
-                                  />
+                                  {renderInlineRenameForm(saveTitle, cancelEditing)}
                                 </Show>
                               </div>
 
@@ -1830,11 +1882,12 @@ export function SessionSidebar(props: SessionSidebarProps) {
                           );
                         }}
                       </For>
-                        );
+                          );
+                        };
 
                         // No subgroups → flat session list
                         if (!hasSubgroups) {
-                          return renderSessionList(project.sessions);
+                          return renderSessionList(project.sessions, "all");
                         }
 
                         // Has worktrees → grouped rendering
@@ -1867,7 +1920,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
                                   <span class="text-[10px] text-gray-400 dark:text-gray-500 ml-auto">{local.length}</span>
                                 </div>
                                 <Show when={isWorktreeExpanded(`${dir}::local`) || isSearching()}>
-                                  <div class="ml-2">{renderSessionList(local)}</div>
+                                  <div class="ml-2">{renderSessionList(local, "local")}</div>
                                 </Show>
                               </div>
                             </Show>
@@ -2208,7 +2261,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
                                           {t().worktree.noSessions}
                                         </div>
                                       }>
-                                        {renderSessionList(wtGroup.sessions)}
+                                        {renderSessionList(wtGroup.sessions, `wt:${wtGroup.worktree.name}`)}
                                       </Show>
                                     </div>
                                   </Show>

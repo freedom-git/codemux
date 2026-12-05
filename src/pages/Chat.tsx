@@ -2355,21 +2355,17 @@ export default function Chat() {
   };
 
   const handleRenameSession = async (sessionId: string, newTitle: string) => {
-    logger.debug("[RenameSession] Renaming session:", sessionId, newTitle);
-    const catalogSession = sessionStore.list.find((session) => session.id === sessionId)?.catalogSourceId;
+    const trimmed = newTitle.trim();
+    const existing = sessionStore.list.find((session) => session.id === sessionId);
+    const previousTitle = existing?.title ?? "";
+    logger.debug("[RenameSession] Renaming session:", sessionId, trimmed);
+    updateSessionInfo(sessionId, { title: trimmed });
     try {
-      // Update frontend store immediately for responsiveness
-      if (!catalogSession) {
-        setSessionStore("list", (list) =>
-          list.map((s) => (s.id === sessionId ? { ...s, title: newTitle } : s))
-        );
-      }
-      // Persist to backend SessionStore
-      await gateway.renameSession(sessionId, newTitle);
-      if (catalogSession) updateSessionInfo(sessionId, { title: newTitle });
+      await gateway.renameSession(sessionId, trimmed);
     } catch (error) {
       logger.error("[RenameSession] Failed:", error);
-      if (catalogSession) notify(formatMessage(t().catalog.updateFailed, { message: error instanceof Error ? error.message : String(error) }));
+      updateSessionInfo(sessionId, { title: previousTitle });
+      notify(formatMessage(t().catalog.updateFailed, { message: error instanceof Error ? error.message : String(error) }));
     }
   };
 

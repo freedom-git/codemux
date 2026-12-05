@@ -189,7 +189,13 @@ export class AgentHostConnection {
     const session = this.sessions.get(envelope.channel);
     if (session) this.sessions.set(envelope.channel, sessionReducer(session, envelope.action as SessionAction));
     const chat = this.chats.get(envelope.channel);
-    if (chat) this.chats.set(envelope.channel, chatReducer(chat, envelope.action as ChatAction));
+    if (chat) {
+      if (envelope.action.type === "session/titleChanged") {
+        this.chats.set(envelope.channel, { ...chat, title: envelope.action.title });
+      } else {
+        this.chats.set(envelope.channel, chatReducer(chat, envelope.action as ChatAction));
+      }
+    }
     this.options.onChange(envelope.channel, envelope);
   }
 

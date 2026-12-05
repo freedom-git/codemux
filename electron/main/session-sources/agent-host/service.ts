@@ -668,10 +668,18 @@ export class AgentHostService extends EventEmitter<{ [K in keyof SessionBackendE
       ? models.find(candidate => candidate.modelId === resolvedModelId)?.capabilities?.supportedReasoningEfforts
       : undefined;
     const approval = resolveApprovalProperty(session, chat, entry.host?.root);
-    return { id, engineType: providerEngine(entry.provider)!, title: chat.resource === session.defaultChat ? session.title : chat.title,
+    const defaultChatUri = session.defaultChat ?? session.chats?.[0]?.resource;
+    const isDefaultChat = chat.resource === defaultChatUri;
+    const summaryTitle = session.chats?.find(candidate => candidate.resource === chat.resource)?.title;
+    const chatTitle = "turns" in chat ? (chat.title || summaryTitle) : (summaryTitle || chat.title);
+    const writable = (chat.interactivity === undefined || chat.interactivity === "full")
+      && !(chat.status & SESSION_FLAGS.archived);
+    const resolvedTitle = isDefaultChat
+      ? (session.title || chatTitle || "")
+      : (chatTitle || session.title || "");
+    return { id, engineType: providerEngine(entry.provider)!, title: resolvedTitle,
       directory, projectId: scopedId(entry.source, directory), time: { created: entry.session.time?.created ?? updated, updated },
-      connection: { ...this.connection(entry.host, (chat.interactivity === undefined || chat.interactivity === "full")
-        && !(chat.status & SESSION_FLAGS.archived)), canRename: chat.resource === session.defaultChat,
+      connection: { ...this.connection(entry.host, writable), canRename: writable,
         models, modes,
         capabilities: { ...this.getCapabilities(), availableModes: modes,
           dynamicModes: !!(modeSchema?.chatMutable || modeSchema?.sessionMutable),
@@ -1092,9 +1100,32 @@ export class AgentHostService extends EventEmitter<{ [K in keyof SessionBackendE
   }
   async renameSession(id: string, title: string) {
     const { entry, host } = await this.attach(id, true);
-    if (host.sessions.get(entry.sessionUri)?.defaultChat !== entry.chatUri) throw new Error("Rename side chats in VS Code.");
-    await host.dispatch(entry.sessionUri, { type: "session/titleChanged", title });
-    this.catalogSession(host, entry.sessionUri, host.sessions.get(entry.sessionUri)!);
+    const session = host.sessions.get(entry.sessionUri);
+    const defaultChatUri = session?.defaultChat ?? session?.chats?.[0]?.resource;
+    const isDefaultChat = entry.chatUri === defaultChatUri;
+    await host.dispatch(isDefaultChat ? entry.sessionUri : entry.chatUri, {
+      type: "session/titleChanged",
+      title,
+    });
+    if (!isDefaultChat) {
+      const fullChat = host.chats.get(entry.chatUri);
+      if (fullChat) {
+        host.chats.set(entry.chatUri, { ...fullChat, title });
+      }
+      const curSession = host.sessions.get(entry.sessionUri);
+      if (curSession?.chats) {
+        host.sessions.set(entry.sessionUri, {
+          ...curSession,
+          chats: curSession.chats.map((c) => (c.resource === entry.chatUri ? { ...c, title } : c)),
+        });
+      }
+    }
+    const nextSession = host.sessions.get(entry.sessionUri);
+    if (nextSession) {
+      this.catalogSession(host, entry.sessionUri, nextSession);
+    }
+    this.publishChat(entry);
+    this.publishCatalog();
   }
   private hostModels(host: AgentHostConnection, provider: string): UnifiedModelInfo[] {
     return (host.root?.agents.find(agent => agent.provider === provider)?.models ?? []).filter(model => model.provider === provider).map(model => {

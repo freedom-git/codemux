@@ -129,9 +129,17 @@ export function setSendingFor(sessionId: string, value: boolean): void {
 }
 
 export function updateSessionInfo(sessionId: string, patch: Partial<SessionInfo>): void {
-  setSessionStore("list", (list) =>
-    list.map((session) => (session.id === sessionId ? { ...session, ...patch } : session)),
-  );
+  setSessionStore("list", (list) => {
+    let changed = false;
+    const next = list.map((session) => {
+      if (session.id !== sessionId) return session;
+      const hasDiff = (Object.keys(patch) as (keyof SessionInfo)[]).some((key) => session[key] !== patch[key]);
+      if (!hasDiff) return session;
+      changed = true;
+      return { ...session, ...patch };
+    });
+    return changed ? next : list;
+  });
 }
 
 export function toSessionInfo(session: UnifiedSession, fallbackProjectId?: string): SessionInfo {

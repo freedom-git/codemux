@@ -52,9 +52,12 @@ export async function createAgentHostFixture(provider = "copilotcli", transport:
         const next = action as { config: Record<string, unknown>; replace?: boolean };
         rootConfig = { ...rootConfig, values: next.replace ? { ...next.config } : { ...rootConfig.values, ...next.config } };
       }
-      if (channel === chatUri) chat = chatReducer(chat, action as ChatAction);
-      else if (extraChats.has(channel)) extraChats.set(channel, chatReducer(extraChats.get(channel)!, action as ChatAction));
-      else if (changesets.has(channel)) changesets.set(channel, changesetReducer(changesets.get(channel)!, action as ChangesetAction));
+      if (channel === chatUri) {
+        chat = action.type === "session/titleChanged" ? { ...chat, title: action.title } : chatReducer(chat, action as ChatAction);
+      } else if (extraChats.has(channel)) {
+        const current = extraChats.get(channel)!;
+        extraChats.set(channel, action.type === "session/titleChanged" ? { ...current, title: action.title } : chatReducer(current, action as ChatAction));
+      } else if (changesets.has(channel)) changesets.set(channel, changesetReducer(changesets.get(channel)!, action as ChangesetAction));
       else if (channel === sessionUri) session = sessionReducer(session, action as SessionAction);
       else if (extraSessions.has(channel)) extraSessions.set(channel, sessionReducer(extraSessions.get(channel)!, action as SessionAction));
     }
