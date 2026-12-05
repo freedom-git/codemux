@@ -671,6 +671,141 @@ describe("AgentHostService", () => {
       const sessionAfterPolls = await adapter.getSession(draftId);
       expect(sessionAfterPolls?.connection?.available).toBe(true);
     });
+
+    it("excludes tool-spawned subagents from session catalog, purges stale mirrors, and previews subagent transcripts on demand", async () => {
+      const server = await createAgentHostFixture("copilotcli");
+      cleanup.push(() => server.close());
+
+      const subChatUri = "ahp-chat:/subagent-review-1";
+      const nestedSubChatUri = "ahp-chat:/subagent-nested-2";
+      const legacySubUri = "ahp-chat://subagent/legacy-worker";
+      const staleSubNativeId = nativeChatId(server.endpoint.source, subChatUri);
+
+      server.session.chats.push(
+        {
+          resource: subChatUri,
+          title: "Source-blind review of flow pseudocode",
+          status: 33,
+          modifiedAt: "2026-12-02T05:29:17.354Z",
+          origin: { kind: "tool" as any, chat: server.chatUri, toolCallId: "call_sub_1" },
+          interactivity: "read-only",
+        },
+        {
+          resource: nestedSubChatUri,
+          title: "Verify nested helper invariants",
+          status: 9,
+          modifiedAt: "2026-12-02T05:30:00.000Z",
+          origin: { kind: "tool" as any, chat: subChatUri, toolCallId: "call_sub_2" },
+          interactivity: "read-only",
+        },
+        {
+          resource: legacySubUri,
+          title: "Legacy subagent worker",
+          status: 1,
+          modifiedAt: "2026-12-02T05:20:00.000Z",
+          interactivity: "read-only",
+        },
+      );
+
+      server.extraChats.set(subChatUri, {
+        resource: subChatUri,
+        title: "Source-blind review of flow pseudocode",
+        status: 33,
+        modifiedAt: "2026-12-02T05:29:17.354Z",
+        origin: { kind: "tool" as any, chat: server.chatUri, toolCallId: "call_sub_1" },
+        interactivity: "read-only",
+        turns: [
+          {
+            id: "sub-turn-1",
+            state: "complete",
+            startedAt: "2026-12-02T05:28:00.000Z",
+            duration: 12000,
+            message: { text: "Review the flow pseudocode without reading source.", origin: { kind: "user" }, model: { id: "claude-opus-4.6" } },
+            responseParts: [
+              { kind: "reasoning", id: "r1", content: "**Checking control flow**\nTracing branches." },
+              { kind: "markdown", id: "m1", content: "All edge transitions are consistent." },
+            ],
+          },
+        ],
+      } as ChatState);
+
+      server.extraChats.set(nestedSubChatUri, {
+        resource: nestedSubChatUri,
+        title: "Verify nested helper invariants",
+        status: 9,
+        modifiedAt: "2026-12-02T05:30:00.000Z",
+        origin: { kind: "tool" as any, chat: subChatUri, toolCallId: "call_sub_2" },
+        interactivity: "read-only",
+        turns: [],
+        activeTurn: {
+          id: "sub-turn-2",
+          startedAt: "2026-12-02T05:30:00.000Z",
+          message: { text: "Check helper edge cases.", origin: { kind: "user" } },
+          responseParts: [{ kind: "markdown", id: "m2", content: "Inspecting..." }],
+        },
+      } as ChatState);
+
+      const removedEvents: Array<{ sessionId: string; engineType?: string }> = [];
+      const adapter = new AgentHostService({
+        enabled: true,
+        discover: async () => [server.endpoint],
+        pollMs: 100_000,
+        knownSessions: () => [
+          {
+            id: staleSubNativeId,
+            engineType: "copilot",
+            title: "Source-blind review of flow pseudocode",
+            directory: "",
+            engineMeta: {
+              ahpSource: server.endpoint.source,
+              ahpSession: server.sessionUri,
+              ahpChat: subChatUri,
+              ahpProvider: "copilotcli",
+              localMessageCount: 2,
+            },
+            time: { created: 1000, updated: 1000 },
+          },
+        ],
+      });
+      cleanup.push(() => adapter.stop());
+      adapter.on("session.removed", (ev) => removedEvents.push(ev));
+
+      await adapter.start();
+
+      // Top-level session list contains ONLY the main user chat, never subagents
+      const sessions = await adapter.listSessions("copilot");
+      expect(sessions).toHaveLength(1);
+      expect(sessions[0].title).not.toContain("Source-blind review");
+      expect(await adapter.getSession(staleSubNativeId)).toBeNull();
+      expect(removedEvents.some((e) => e.sessionId === staleSubNativeId && e.engineType === "copilot")).toBe(true);
+
+      // Workspace bar still surfaces both direct & nested subagents with previewable: true
+      const workspace = await adapter.getSessionWorkspace(sessions[0].id);
+      const subTasks = workspace.backgroundTasks.filter((t) => t.kind === "subagent");
+      expect(subTasks.map((t) => ({ id: t.id, status: t.status, previewable: t.previewable }))).toEqual([
+        { id: subChatUri, status: "completed", previewable: true },
+        { id: nestedSubChatUri, status: "running", previewable: true },
+      ]);
+
+      // On-demand read-only preview loads the subagent's full transcript
+      const completedPreview = await adapter.previewSessionSubagent(sessions[0].id, subChatUri);
+      expect(completedPreview).toMatchObject({
+        id: subChatUri,
+        title: "Source-blind review of flow pseudocode",
+        status: "completed",
+        modelId: "claude-opus-4.6",
+      });
+      expect(completedPreview.messages).toHaveLength(2);
+      expect(completedPreview.messages[0]).toMatchObject({
+        role: "user",
+        parts: [{ type: "text", text: "Review the flow pseudocode without reading source." }],
+      });
+      expect(completedPreview.messages[1].parts.map((p) => p.type)).toEqual(["reasoning", "text"]);
+
+      const runningPreview = await adapter.previewSessionSubagent(sessions[0].id, nestedSubChatUri);
+      expect(runningPreview.status).toBe("running");
+      expect(runningPreview.messages).toHaveLength(2);
+    });
   });
 
 describe("native projection", () => {

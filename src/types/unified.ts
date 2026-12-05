@@ -1038,7 +1038,14 @@ export const GatewayRequestType = {
   // Session Workspace (background tasks, changed files, artifacts, file preview)
   SESSION_WORKSPACE_GET: "session.workspace.get",
   SESSION_WORKSPACE_PREVIEW_FILE: "session.workspace.previewFile",
+  SESSION_WORKSPACE_PREVIEW_SUBAGENT: "session.workspace.previewSubagent",
   SESSION_BACKGROUND_STOP: "session.background.stop",
+
+  // Native Browser / PWA Web Push (VAPID)
+  WEB_PUSH_STATUS: "webPush.status",
+  WEB_PUSH_SUBSCRIBE: "webPush.subscribe",
+  WEB_PUSH_UNSUBSCRIBE: "webPush.unsubscribe",
+  WEB_PUSH_TEST: "webPush.test",
 } as const;
 
 // --- Notification type constants ---
@@ -1109,6 +1116,17 @@ export interface UnifiedBackgroundTask {
   status: "running" | "completed";
   detached?: boolean;
   stoppable?: boolean;
+  previewable?: boolean;
+}
+
+export interface UnifiedSubagentPreview {
+  id: string;
+  title: string;
+  status: "running" | "completed" | "error";
+  startedAt?: string;
+  updatedAt?: string;
+  modelId?: string;
+  messages: UnifiedMessage[];
 }
 
 export interface UnifiedSessionChangesSummary {
@@ -1169,9 +1187,49 @@ export interface SessionWorkspacePreviewFileRequest {
   fileId: string;
 }
 
+export interface SessionWorkspacePreviewSubagentRequest {
+  sessionId: string;
+  taskId: string;
+}
+
 export interface SessionBackgroundStopRequest {
   sessionId: string;
   taskId: string;
+}
+
+export interface WebPushStatusRequest {
+  endpoint?: string;
+}
+
+export interface WebPushStatusResult {
+  vapidPublicKey: string;
+  subscriptionCount: number;
+  subscribed: boolean;
+  hostName?: string;
+}
+
+export interface WebPushSubscribeRequest {
+  endpoint: string;
+  keys: {
+    p256dh: string;
+    auth: string;
+  };
+  userAgent?: string;
+}
+
+export interface WebPushUnsubscribeRequest {
+  endpoint: string;
+}
+
+export interface WebPushTestRequest {
+  endpoint?: string;
+}
+
+export interface WebPushTestResult {
+  ok: boolean;
+  sent: number;
+  statusCode?: number;
+  error?: string;
 }
 
 export interface SessionArchiveRequest {

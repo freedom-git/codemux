@@ -54,6 +54,10 @@ import type {
   FileExistsResponse,
   UnifiedSessionWorkspaceState,
   UnifiedSessionFilePreview,
+  UnifiedSubagentPreview,
+  WebPushStatusResult,
+  WebPushSubscribeRequest,
+  WebPushTestResult,
 } from "../types/unified";
 
 // --- Reactive connection signal ---
@@ -956,8 +960,28 @@ class GatewayAPI {
     return gatewayClient.previewSessionFile(sessionId, fileId);
   }
 
+  previewSessionSubagent(sessionId: string, taskId: string): Promise<UnifiedSubagentPreview> {
+    return gatewayClient.previewSessionSubagent(sessionId, taskId);
+  }
+
   stopSessionBackgroundTask(sessionId: string, taskId: string): Promise<{ stopped: boolean }> {
     return gatewayClient.stopSessionBackgroundTask(sessionId, taskId);
+  }
+
+  getWebPushStatus(endpoint?: string): Promise<WebPushStatusResult> {
+    return gatewayClient.getWebPushStatus(endpoint);
+  }
+
+  subscribeWebPush(req: WebPushSubscribeRequest): Promise<WebPushStatusResult> {
+    return gatewayClient.subscribeWebPush(req);
+  }
+
+  unsubscribeWebPush(endpoint: string): Promise<WebPushStatusResult> {
+    return gatewayClient.unsubscribeWebPush(endpoint);
+  }
+
+  testWebPush(endpoint?: string): Promise<WebPushTestResult> {
+    return gatewayClient.testWebPush(endpoint);
   }
 
   /**

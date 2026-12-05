@@ -23,7 +23,7 @@ export interface SessionBackendEvents {
   "session.updated": (data: { session: Partial<UnifiedSession> & Pick<UnifiedSession, "id" | "engineType"> }) => void;
   "session.rebound": (data: { previousSessionId: string; session: UnifiedSession }) => void;
   "session.created": (data: { session: UnifiedSession }) => void;
-  "session.removed": (data: { sessionId: string }) => void;
+  "session.removed": (data: { sessionId: string; engineType?: import("../src/types/unified").EngineType }) => void;
   "session.workspace.updated": (data: UnifiedSessionWorkspaceState) => void;
   "permission.asked": (data: { permission: UnifiedPermission }) => void;
   "permission.replied": (data: { permissionId: string; optionId: string }) => void;

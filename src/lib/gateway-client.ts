@@ -60,6 +60,10 @@ import {
   type TerminalListResponse,
   type UnifiedSessionWorkspaceState,
   type UnifiedSessionFilePreview,
+  type UnifiedSubagentPreview,
+  type WebPushStatusResult,
+  type WebPushSubscribeRequest,
+  type WebPushTestResult,
 } from "../types/unified";
 
 // --- Event types emitted by GatewayClient ---
@@ -929,8 +933,28 @@ export class GatewayClient {
     return this.request(GatewayRequestType.SESSION_WORKSPACE_PREVIEW_FILE, { sessionId, fileId });
   }
 
+  previewSessionSubagent(sessionId: string, taskId: string): Promise<UnifiedSubagentPreview> {
+    return this.request(GatewayRequestType.SESSION_WORKSPACE_PREVIEW_SUBAGENT, { sessionId, taskId });
+  }
+
   stopSessionBackgroundTask(sessionId: string, taskId: string): Promise<{ stopped: boolean }> {
     return this.request(GatewayRequestType.SESSION_BACKGROUND_STOP, { sessionId, taskId });
+  }
+
+  getWebPushStatus(endpoint?: string): Promise<WebPushStatusResult> {
+    return this.request(GatewayRequestType.WEB_PUSH_STATUS, endpoint ? { endpoint } : {});
+  }
+
+  subscribeWebPush(req: WebPushSubscribeRequest): Promise<WebPushStatusResult> {
+    return this.request(GatewayRequestType.WEB_PUSH_SUBSCRIBE, req);
+  }
+
+  unsubscribeWebPush(endpoint: string): Promise<WebPushStatusResult> {
+    return this.request(GatewayRequestType.WEB_PUSH_UNSUBSCRIBE, { endpoint });
+  }
+
+  testWebPush(endpoint?: string): Promise<WebPushTestResult> {
+    return this.request(GatewayRequestType.WEB_PUSH_TEST, endpoint ? { endpoint } : {});
   }
 
   // --- Log forwarding (fire-and-forget, no response expected) ---

@@ -11,6 +11,9 @@ export class AgentHostProviderAdapter extends EngineAdapter {
     source.on("catalog.updated", snapshot => { if (snapshot.engineType === engineType) this.emit("catalog.updated", snapshot); });
     source.on("session.updated", data => { if (data.session.engineType === engineType) this.emit("session.updated", data); });
     source.on("session.rebound", data => { if (data.session.engineType === engineType) this.emit("session.rebound", data); });
+    source.on("session.removed", data => {
+      if (!data.engineType || data.engineType === engineType) this.emit("session.removed", { sessionId: data.sessionId });
+    });
     source.on("session.workspace.updated", data => { if (source.sessionEngine(data.sessionId) === engineType) this.emit("session.workspace.updated", data); });
     source.on("message.updated", data => { if (source.sessionEngine(data.sessionId) === engineType) this.emit("message.updated", data); });
     source.on("message.removed", data => { if (source.sessionEngine(data.sessionId) === engineType) this.emit("message.removed", data); });
@@ -86,5 +89,6 @@ export class AgentHostProviderAdapter extends EngineAdapter {
   async listProjects() { return (await this.getCatalog()).projects; }
   async getSessionWorkspace(id: string) { return this.check(id).getSessionWorkspace(id); }
   async previewSessionFile(id: string, fileId: string) { return this.check(id).previewSessionFile(id, fileId); }
+  async previewSessionSubagent(id: string, taskId: string) { return this.check(id).previewSessionSubagent(id, taskId); }
   async stopBackgroundTask(id: string, taskId: string) { return this.check(id).stopBackgroundTask(id, taskId); }
 }

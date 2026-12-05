@@ -573,12 +573,14 @@ export class OpenCodeAdapter extends EngineAdapter {
 
   private handleSessionUpdated(sdkSession: SdkSession): void {
     const session = convertSession(this.engineType, sdkSession);
+    if (session.parentId) return;
     this.sessions.set(session.id, session);
     this.emit("session.updated", { session });
   }
 
   private handleSessionCreated(sdkSession: SdkSession): void {
     const session = convertSession(this.engineType, sdkSession);
+    if (session.parentId) return;
     this.sessions.set(session.id, session);
     this.emit("session.created", { session });
   }
@@ -900,11 +902,12 @@ export class OpenCodeAdapter extends EngineAdapter {
       throw new Error(`Failed to list sessions: ${JSON.stringify(result.error)}`);
     }
 
-    const sessions = (result.data ?? []).map((sdk: SdkSession) => {
-      const session = convertSession(this.engineType, sdk);
+    const sessions = (result.data ?? [])
+      .map((sdk: SdkSession) => convertSession(this.engineType, sdk))
+      .filter((session) => !session.parentId);
+    for (const session of sessions) {
       this.sessions.set(session.id, session);
-      return session;
-    });
+    }
     return sessions;
   }
 

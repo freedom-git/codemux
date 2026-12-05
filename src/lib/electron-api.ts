@@ -316,6 +316,7 @@ export interface ChannelInfo {
   name: string;
   status: "stopped" | "starting" | "running" | "error";
   error?: string;
+  stats?: Record<string, unknown>;
   webhookMeta?: { path: string; platformConfigGuide: string } | null;
 }
 
@@ -497,15 +498,25 @@ function getWeixinIlinkAPI(): any {
 export const weixinIlinkAPI = {
   async getQrCode(baseUrl?: string): Promise<IlinkQrCode | null> {
     const api = getWeixinIlinkAPI();
-    return api ? api.getQrCode(baseUrl) : null;
+    if (api) return api.getQrCode(baseUrl);
+    const qs = baseUrl ? `?baseUrl=${encodeURIComponent(baseUrl)}` : "";
+    return browserAuthedRequest<IlinkQrCode>(`/api/channels/weixin-ilink/qrcode${qs}`);
   },
   async pollQrCodeStatus(qrcode: string, baseUrl?: string): Promise<IlinkQrStatus | null> {
     const api = getWeixinIlinkAPI();
-    return api ? api.pollQrCodeStatus(qrcode, baseUrl) : null;
+    if (api) return api.pollQrCodeStatus(qrcode, baseUrl);
+    const params = new URLSearchParams({ qrcode });
+    if (baseUrl) params.set("baseUrl", baseUrl);
+    return browserAuthedRequest<IlinkQrStatus>(
+      `/api/channels/weixin-ilink/qrcode-status?${params.toString()}`,
+    );
   },
   async logout(): Promise<{ success: boolean } | null> {
     const api = getWeixinIlinkAPI();
-    return api ? api.logout() : null;
+    if (api) return api.logout();
+    return browserAuthedRequest<{ success: boolean }>("/api/channels/weixin-ilink/logout", {
+      method: "POST",
+    });
   },
 };
 

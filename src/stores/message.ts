@@ -65,7 +65,25 @@ export function consumeQueuedPreview(sessionId: string, clientMessageId?: string
 
 /** Replace the displayed parts with a complete authoritative message snapshot. */
 export function replaceMessageParts(messageId: string, parts: readonly UnifiedPart[]): void {
-  setMessageStore("part", messageId, [...parts].sort(compareParts));
+  const sorted = [...parts].sort(compareParts);
+  const existing = messageStore.part[messageId];
+  if (existing && existing.length > 0) {
+    const existingById = new Map(existing.map((p) => [p.id, p]));
+    let allSameRef = existing.length === sorted.length;
+    const reused = sorted.map((next, idx) => {
+      const prev = existingById.get(next.id);
+      if (prev && JSON.stringify(prev) === JSON.stringify(next)) {
+        if (existing[idx] !== prev) allSameRef = false;
+        return prev;
+      }
+      allSameRef = false;
+      return next;
+    });
+    if (allSameRef) return;
+    setMessageStore("part", messageId, reused);
+    return;
+  }
+  setMessageStore("part", messageId, sorted);
 }
 
 export function invalidateMessageSteps(messageId: string): void {

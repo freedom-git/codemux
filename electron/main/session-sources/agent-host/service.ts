@@ -12,12 +12,12 @@ import {
   type ContextWindowOption,
   type EngineType, type EngineCapabilities, type EngineCatalogSnapshot, type SessionSourceState, type MessagePromptContent,
   type PermissionReply, type ReasoningEffort, type UnifiedMessage, type UnifiedSession, type UnifiedModelInfo,
-  type UnifiedSessionFilePreview, type UnifiedSessionWorkspaceState,
+  type UnifiedSessionFilePreview, type UnifiedSessionWorkspaceState, type UnifiedSubagentPreview,
 } from "../../../../src/types/unified";
 import { agentHostEndpointKey, discoverAgentHosts, type AgentHostEndpoint } from "./discovery";
 import { AgentHostConnection, ROOT } from "./connection";
 import { activity, inputAnswers, nativeChatId, projectChat, projectInputs, scopedId, type PermissionRoute, type QuestionRoute, type TurnProjectionCache } from "./projection";
-import { projectSessionWorkspace, readAgentHostFilePreview, resolvePreferredChangesetUri } from "./workspace";
+import { isSubagentChat, isSubagentOfChat, projectSessionWorkspace, readAgentHostFilePreview, resolvePreferredChangesetUri } from "./workspace";
 import { SESSION_FLAGS, type Wire } from "./wire";
 import { engineProvider, providerEngine, supportedEngines, agentHostCatalogId } from "./providers";
 
@@ -144,6 +144,7 @@ export class AgentHostService extends EventEmitter<{ [K in keyof SessionBackendE
   private createdSessions = new Set<string>();
   private suppressedStandaloneKeys = new Map<string, string>();
   private publishedCatalogDigests = new Map<EngineType, string>();
+  private purgedSubagentIds = new Set<string>();
 
   constructor(private readonly options: AgentHostServiceOptions = {}) { super(); this.enabled = options.enabled === true; }
   async start() { this.running = true; this.seed(); if (this.enabled) await this.refreshHosts(); else this.publishCatalog(); }
@@ -153,6 +154,7 @@ export class AgentHostService extends EventEmitter<{ [K in keyof SessionBackendE
     this.createdSessions.clear();
     this.suppressedStandaloneKeys.clear();
     this.publishedCatalogDigests.clear();
+    this.purgedSubagentIds.clear();
     this.generation++;
     clearTimeout(this.timer);
     clearTimeout(this.publishing);
@@ -207,6 +209,13 @@ export class AgentHostService extends EventEmitter<{ [K in keyof SessionBackendE
       if (typeof source !== "string" || typeof sessionUri !== "string" || typeof chatUri !== "string"
         || typeof provider !== "string" || providerEngine(provider) !== session.engineType
         || session.id !== nativeChatId(source, chatUri)) continue;
+      if (isSubagentChat({ origin: session.engineMeta?.ahpOriginKind === "tool" ? { kind: "tool" as any, chat: "", toolCallId: "" } : undefined }, chatUri)) {
+        if (!this.purgedSubagentIds.has(session.id)) {
+          this.purgedSubagentIds.add(session.id);
+          this.emit("session.removed", { sessionId: session.id, engineType: session.engineType });
+        }
+        continue;
+      }
       const localMessageCount = typeof session.engineMeta?.localMessageCount === "number"
         ? session.engineMeta.localMessageCount
         : 0;
@@ -582,7 +591,20 @@ export class AgentHostService extends EventEmitter<{ [K in keyof SessionBackendE
     const admitted = new Set<string>();
     for (const chat of chats) {
       const provider = host.chats.get(chat.resource)?.provider ?? chat.provider ?? session.provider;
-      if (!providerEngine(provider) || !host.root?.agents.some(agent => agent.provider === provider) || chat.interactivity === "hidden") continue;
+      const engineType = providerEngine(provider);
+      if (isSubagentChat(chat)) {
+        const id = nativeChatId(host.endpoint.source, chat.resource);
+        if (this.entries.has(id)) {
+          this.clearInputs(id);
+          this.entries.delete(id);
+        }
+        if (engineType && !this.purgedSubagentIds.has(id)) {
+          this.purgedSubagentIds.add(id);
+          this.emit("session.removed", { sessionId: id, engineType });
+        }
+        continue;
+      }
+      if (!engineType || !host.root?.agents.some(agent => agent.provider === provider) || chat.interactivity === "hidden") continue;
       const id = nativeChatId(host.endpoint.source, chat.resource);
       const old = this.entries.get(id);
       const resolution = this.resolveOwnerHost(host.endpoint.source, chat.resource);
@@ -732,7 +754,7 @@ export class AgentHostService extends EventEmitter<{ [K in keyof SessionBackendE
     const chat = entry.host?.chats.get(entry.chatUri), session = entry.host?.sessions.get(entry.sessionUri);
     if (!chat || !session || !entry.host?.connected) return;
     if ((chat.provider ?? session.chats?.find(summary => summary.resource === entry.chatUri)?.provider ?? session.provider) !== entry.provider
-      || !entry.host.root?.agents.some(agent => agent.provider === entry.provider) || chat.interactivity === "hidden") {
+      || !entry.host.root?.agents.some(agent => agent.provider === entry.provider) || chat.interactivity === "hidden" || isSubagentChat(chat, entry.chatUri)) {
       entry.host = undefined;
       entry.session = { ...entry.session, connection: this.connection(), activityStatus: "idle" };
       this.clearInputs(entry.session.id);
@@ -1300,6 +1322,74 @@ export class AgentHostService extends EventEmitter<{ [K in keyof SessionBackendE
     const session = host.sessions.get(entry.sessionUri);
     const changeset = entry.changesetUri ? host.changesets.get(entry.changesetUri) : undefined;
     return readAgentHostFilePreview(host, entry.session.directory, session, changeset, fileId);
+  }
+  async previewSessionSubagent(id: string, taskId: string): Promise<UnifiedSubagentPreview> {
+    const { entry, host, chat } = await this.attach(id);
+    const session = host.sessions.get(entry.sessionUri);
+    const chatsByResource = new Map((session?.chats ?? []).map((item) => [item.resource, item]));
+
+    let subChatUri: string | undefined;
+    let fallbackLabel: string | undefined;
+    let fallbackStartedAt: string | undefined;
+
+    for (const work of chat.backgroundWork ?? []) {
+      if (work.id === taskId && work.kind === "subagent" && "chat" in work && typeof work.chat === "string") {
+        subChatUri = work.chat;
+        fallbackLabel = work.label?.trim() || undefined;
+        fallbackStartedAt = work.startedAt;
+        break;
+      }
+    }
+
+    if (!subChatUri) {
+      const candidate = chatsByResource.get(taskId);
+      if (candidate && isSubagentOfChat(candidate, entry.chatUri, chatsByResource)) {
+        subChatUri = candidate.resource;
+        fallbackLabel = candidate.title?.trim() || undefined;
+        fallbackStartedAt = candidate.modifiedAt;
+      }
+    }
+
+    if (!subChatUri) {
+      throw new Error("Subagent conversation is unavailable.");
+    }
+
+    await host.subscribe(subChatUri);
+    const seen = new Set<string>();
+    let cursor = host.chats.get(subChatUri)?.turnsNextCursor;
+    while (cursor) {
+      if (seen.has(cursor)) break;
+      seen.add(cursor);
+      await host.request("fetchTurns", { channel: subChatUri, cursor });
+      cursor = host.chats.get(subChatUri)?.turnsNextCursor;
+    }
+
+    const subChat = host.chats.get(subChatUri);
+    if (!subChat) {
+      throw new Error("Subagent transcript could not be loaded.");
+    }
+
+    const subSummary = chatsByResource.get(subChatUri);
+    const previewSessionId = nativeChatId(entry.source, subChatUri);
+    const messages = projectChat(previewSessionId, subChat, entry.session.directory, entry.session.engineType);
+    const isRunning = Boolean(subChat.activeTurn)
+      || ((subChat.status & SESSION_FLAGS.active) !== 0)
+      || (subSummary ? (subSummary.status & SESSION_FLAGS.active) !== 0 : false);
+    const isError = !isRunning && ((subChat.status & SESSION_FLAGS.error) !== 0);
+    const modelId = subChat.activeTurn?.message.model?.id
+      ?? subChat.turns.at(-1)?.usage?.model
+      ?? subChat.turns.at(-1)?.message.model?.id;
+    const firstTurnStart = subChat.turns[0]?.startedAt ?? subChat.activeTurn?.startedAt ?? fallbackStartedAt;
+
+    return {
+      id: taskId,
+      title: subChat.title?.trim() || subSummary?.title?.trim() || fallbackLabel || "Subagent",
+      status: isRunning ? "running" : isError ? "error" : "completed",
+      ...(firstTurnStart ? { startedAt: firstTurnStart } : {}),
+      ...(subChat.modifiedAt ? { updatedAt: subChat.modifiedAt } : {}),
+      ...(modelId ? { modelId } : {}),
+      messages,
+    };
   }
   async stopBackgroundTask(id: string, taskId: string): Promise<{ stopped: boolean }> {
     const { entry, host } = await this.attach(id, true);

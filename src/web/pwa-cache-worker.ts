@@ -84,14 +84,90 @@ export function createPwaCacheManager(buildId: string, environment: PwaCacheEnvi
   };
 }
 
+interface PushNotificationData {
+  title?: string;
+  body?: string;
+  tag?: string;
+  url?: string;
+  sessionId?: string;
+}
+
+interface PushWorkerClient extends PwaClient {
+  url?: string;
+  focus?(): Promise<unknown>;
+  navigate?(url: string): Promise<unknown>;
+}
+
 interface PwaWorkerScope {
   location: { origin: string };
-  registration: { scope: string; installing: unknown; waiting: unknown; active?: Pick<PwaClient, "postMessage"> };
-  clients: { matchAll(options: { type: "window"; includeUncontrolled: boolean }): Promise<PwaClient[]> };
+  registration: {
+    scope: string;
+    installing: unknown;
+    waiting: unknown;
+    active?: Pick<PwaClient, "postMessage">;
+    showNotification(title: string, options?: NotificationOptions & { renotify?: boolean }): Promise<void>;
+  };
+  clients: {
+    matchAll(options: { type: "window"; includeUncontrolled: boolean }): Promise<PushWorkerClient[]>;
+    openWindow(url: string): Promise<unknown>;
+  };
   caches: CacheStorage;
   fetch(request: Request): Promise<Response>;
   codemuxCachedAsset(request: Request): Promise<Response>;
-  addEventListener(type: string, listener: (event: { data?: { type?: string }; ports?: MessagePort[]; waitUntil(promise: Promise<unknown>): void }) => void): void;
+  addEventListener(type: string, listener: (event: any) => void): void;
+}
+
+export function handleWorkerPushEvent(worker: PwaWorkerScope, rawData: { json(): unknown; text(): string } | undefined): Promise<void> {
+  let payload: PushNotificationData = {};
+  if (rawData) {
+    try {
+      const parsed = rawData.json();
+      if (parsed && typeof parsed === "object") {
+        payload = parsed as PushNotificationData;
+      }
+    } catch {
+      payload = { body: rawData.text() };
+    }
+  }
+  const title = payload.title?.trim() || "CodeMux";
+  const body = payload.body?.trim() || "";
+  const url = payload.url || (payload.sessionId ? `/chat?session=${encodeURIComponent(payload.sessionId)}` : "/chat");
+  return worker.registration.showNotification(title, {
+    body,
+    icon: "/assets/favicon-192.png",
+    badge: "/assets/favicon-192.png",
+    tag: payload.tag || "codemux-notification",
+    renotify: true,
+    data: { url, sessionId: payload.sessionId },
+  });
+}
+
+export async function handleWorkerNotificationClick(
+  worker: PwaWorkerScope,
+  notification: { close(): void; data?: { url?: string; sessionId?: string } },
+): Promise<void> {
+  notification.close();
+  const relUrl = notification.data?.url
+    || (notification.data?.sessionId ? `/chat?session=${encodeURIComponent(notification.data.sessionId)}` : "/chat");
+  const targetUrl = new URL(relUrl, worker.location.origin).href;
+  const clients = await worker.clients.matchAll({ type: "window", includeUncontrolled: true });
+  for (const client of clients) {
+    if (client.url && new URL(client.url).origin === worker.location.origin) {
+      try {
+        client.postMessage(
+          { type: "CODEMUX_OPEN_SESSION", sessionId: notification.data?.sessionId, url: relUrl },
+          [],
+        );
+      } catch {
+        // Ignore postMessage failure on unloaded frames
+      }
+      if (typeof client.focus === "function") {
+        await client.focus().catch(() => {});
+      }
+      return;
+    }
+  }
+  await worker.clients.openWindow(targetUrl);
 }
 
 // This file is compiled as a classic importScripts helper, not imported by pages.
@@ -114,5 +190,13 @@ if (typeof self !== "undefined" && "registration" in self) {
   worker.addEventListener("message", (event) => {
     if (event.data?.type === "CODEMUX_PWA_VERSION_REQUEST") event.ports?.[0]?.postMessage({ buildId: __PWA_BUILD_ID__ });
     if (event.data?.type === "CODEMUX_PWA_CLIENT_READY") event.waitUntil(cleanup());
+  });
+  worker.addEventListener("push", (event) => {
+    event.waitUntil(handleWorkerPushEvent(worker, event.data));
+  });
+  worker.addEventListener("notificationclick", (event) => {
+    if (event.notification) {
+      event.waitUntil(handleWorkerNotificationClick(worker, event.notification));
+    }
   });
 }

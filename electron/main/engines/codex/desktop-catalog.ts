@@ -286,7 +286,9 @@ export class CodexDesktopCatalog {
     const byId = new Map<string, UnifiedSession>();
     for (const value of active) {
       const row = object(value);
-      if (row.archived === true || !this.eligible(row)) continue;
+      const isSubagent = (typeof row.parentThreadId === "string" && row.parentThreadId.length > 0)
+        || (typeof row.source === "string" && row.source.startsWith("subAgent"));
+      if (row.archived === true || isSubagent || !this.eligible(row)) continue;
       const session = this.sessionView(row);
       const previous = byId.get(session.id);
       if (!previous || previous.time.updated <= session.time.updated) byId.set(session.id, session);

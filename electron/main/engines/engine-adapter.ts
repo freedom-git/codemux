@@ -32,6 +32,7 @@ import type {
   CatalogProjectPatch,
   UnifiedSessionWorkspaceState,
   UnifiedSessionFilePreview,
+  UnifiedSubagentPreview,
 } from "../../../src/types/unified";
 
 /**
@@ -409,6 +410,10 @@ export abstract class EngineAdapter extends EventEmitter {
   }
 
   async previewSessionFile(_sessionId: string, _fileId: string): Promise<UnifiedSessionFilePreview | null> {
+    return null;
+  }
+
+  async previewSessionSubagent(_sessionId: string, _taskId: string): Promise<UnifiedSubagentPreview | null> {
     return null;
   }
 

@@ -8,6 +8,9 @@ export interface WeixinIlinkConfig {
   baseUrl: string;
   accountId: string;
   autoApprovePermissions: boolean;
+  sessionNotifications?: boolean;
+  notifyUserId?: string;
+  notifyContextToken?: string;
   streamingThrottleMs: number;
 }
 
@@ -108,6 +111,7 @@ export function WeixinIlinkLoginModal(props: WeixinIlinkLoginModalProps) {
             botToken: status.botToken,
             accountId: status.accountId,
             baseUrl: status.baseUrl || activeBaseUrl(),
+            userId: status.userId,
           });
           break;
         }
@@ -118,7 +122,12 @@ export function WeixinIlinkLoginModal(props: WeixinIlinkLoginModalProps) {
     }
   };
 
-  const persistAndStart = async (creds: { botToken: string; accountId: string; baseUrl: string }) => {
+  const persistAndStart = async (creds: {
+    botToken: string;
+    accountId: string;
+    baseUrl: string;
+    userId?: string;
+  }) => {
     setSaving(true);
     try {
       const next: WeixinIlinkConfig = {
@@ -126,6 +135,8 @@ export function WeixinIlinkLoginModal(props: WeixinIlinkLoginModalProps) {
         botToken: creds.botToken,
         accountId: creds.accountId,
         baseUrl: creds.baseUrl,
+        notifyUserId: creds.userId || props.initialConfig.notifyUserId || "",
+        notifyContextToken: "",
       };
       await props.onSave(next);
       closeAndCleanup();

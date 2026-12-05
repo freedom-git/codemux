@@ -133,5 +133,6 @@ export class HostRoutedAdapter extends EngineAdapter {
   invokeCommand(id: string, command: string, args: string, options?: Parameters<EngineAdapter["invokeCommand"]>[3]) { return this.driver(id).invokeCommand(id, command, args, options); }
   getSessionWorkspace(id: string) { return this.driver(id).getSessionWorkspace(id); }
   previewSessionFile(id: string, fileId: string) { return this.driver(id).previewSessionFile(id, fileId); }
+  previewSessionSubagent(id: string, taskId: string) { return this.driver(id).previewSessionSubagent(id, taskId); }
   stopBackgroundTask(id: string, taskId: string) { return this.driver(id).stopBackgroundTask(id, taskId); }
 }

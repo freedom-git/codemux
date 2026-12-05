@@ -201,6 +201,7 @@ export default mergeConfig(webConfig, defineConfig({
   ],
   server: {
     port: WEB_STANDALONE_PORT,
+    watch: { ignored: ["**/.codemux-dev/**", "**/release/**", "**/out/**", "**/.worktrees/**"] },
     // Keep the advertised access URL and the tunnel target on the same port.
     strictPort: true,
     host: true,

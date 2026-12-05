@@ -24,6 +24,10 @@ import { BaseSessionMapper } from "../base-session-mapper";
 import { createStreamingSession } from "../streaming/streaming-types";
 import { WeixinIlinkTransport } from "./weixin-ilink-transport";
 import { WeixinIlinkRenderer } from "./weixin-ilink-renderer";
+import {
+  WeixinSessionNotifier,
+  type InteractiveNotificationPrompt,
+} from "./weixin-ilink-notifier";
 import { didConfigValuesChange, mergeDefinedConfig } from "../config-utils";
 import { parseCommand } from "../shared/command-parser";
 import { P2P_CAPABILITIES } from "../shared/command-types";
@@ -90,6 +94,8 @@ export class WeixinIlinkAdapter extends ChannelAdapter {
   private transport: WeixinIlinkTransport | null = null;
   private renderer = new WeixinIlinkRenderer();
   private streamingController: StreamingController | null = null;
+  private notifier: WeixinSessionNotifier | null = null;
+  private pendingPrompts = new Map<string, InteractiveNotificationPrompt>();
 
   // --- Long-poll loop ---
   private pollingActive = false;
@@ -150,18 +156,58 @@ export class WeixinIlinkAdapter extends ChannelAdapter {
         this.config.baseUrl,
         this.config.accountId,
       );
+      if (this.config.notifyUserId && this.config.notifyContextToken) {
+        this.transport.setContextToken(this.config.notifyUserId, this.config.notifyContextToken);
+      }
       this.streamingController = new StreamingController(
         this.transport,
         this.renderer,
         { throttleMs: 1500 },
         WeixinIlinkAdapter.CAPABILITIES,
       );
+      this.notifier = new WeixinSessionNotifier({
+        isEnabled: () => this.config.sessionNotifications === true,
+        isOwnedByWeixinChat: (sessionId) =>
+          Boolean(this.sessionMapper.findP2PChatByTempConversation(sessionId)),
+        sendNotification: (text) => this.sendProactiveNotification(text),
+        fetchSession: (sessionId) =>
+          this.gatewayClient ? this.gatewayClient.getSession(sessionId).catch(() => null) : Promise.resolve(null),
+        fetchLatestAssistantMessage: async (sessionId) => {
+          if (!this.gatewayClient) return null;
+          const msgs = await this.gatewayClient.listMessages(sessionId).catch(() => []);
+          for (let i = msgs.length - 1; i >= 0; i--) {
+            if (msgs[i].role === "assistant") return msgs[i];
+          }
+          return null;
+        },
+        onInteractivePrompt: (prompt) => {
+          const recipient = this.getNotificationRecipient();
+          if (recipient) {
+            this.pendingPrompts.set(recipient.userId, prompt);
+          }
+        },
+        onInteractivePromptResolved: (kind, id) => {
+          for (const [chatId, prompt] of this.pendingPrompts.entries()) {
+            if (prompt.kind === kind && prompt.id === id) {
+              this.pendingPrompts.delete(chatId);
+            }
+          }
+        },
+        onSessionPromptsCleared: (sessionId) => {
+          for (const [chatId, prompt] of this.pendingPrompts.entries()) {
+            if (prompt.sessionId === sessionId) {
+              this.pendingPrompts.delete(chatId);
+            }
+          }
+        },
+      });
 
       this.gatewayClient = new GatewayWsClient(this.config.gatewayUrl);
       await this.gatewayClient.connect();
       channelLog.info(`${LOG_PREFIX} Gateway WS client connected`);
 
       this.subscribeGatewayEvents();
+      void this.seedNotifierSessions();
 
       await this.startLongPolling();
 
@@ -196,6 +242,9 @@ export class WeixinIlinkAdapter extends ChannelAdapter {
       this.gatewayClient = null;
     }
 
+    this.notifier?.dispose();
+    this.notifier = null;
+    this.pendingPrompts.clear();
     this.transport = null;
     this.streamingController = null;
     this.updatesBuf = "";
@@ -225,6 +274,8 @@ export class WeixinIlinkAdapter extends ChannelAdapter {
       ...this.config,
       botToken: "",
       accountId: "",
+      notifyUserId: "",
+      notifyContextToken: "",
     };
   }
 
@@ -232,6 +283,8 @@ export class WeixinIlinkAdapter extends ChannelAdapter {
   static readonly CLEARED_CREDENTIALS: Record<string, unknown> = {
     botToken: "",
     accountId: "",
+    notifyUserId: "",
+    notifyContextToken: "",
   };
 
   /**
@@ -255,6 +308,7 @@ export class WeixinIlinkAdapter extends ChannelAdapter {
   }
 
   getInfo(): ChannelInfo {
+    const recipient = this.getNotificationRecipient();
     return {
       type: this.channelType,
       name: "WeChat iLink Bot",
@@ -264,8 +318,53 @@ export class WeixinIlinkAdapter extends ChannelAdapter {
         accountId: this.config.accountId,
         connected: this.connected,
         mode: "long-poll",
+        sessionNotifications: this.config.sessionNotifications === true,
+        notificationReady: Boolean(recipient),
       },
     };
+  }
+
+  private getNotificationRecipient(): { userId: string; contextToken: string } | null {
+    const userId = this.config.notifyUserId?.trim();
+    if (!userId) return null;
+    const contextToken =
+      this.transport?.getContextToken?.(userId) || this.config.notifyContextToken?.trim() || "";
+    if (!contextToken) return null;
+    return { userId, contextToken };
+  }
+
+  private async sendProactiveNotification(text: string): Promise<boolean> {
+    if (!this.transport) return false;
+    const recipient = this.getNotificationRecipient();
+    if (!recipient) {
+      channelLog.warn(
+        `${LOG_PREFIX} Skipping session notification: no notifyUserId/context_token activated yet`,
+      );
+      return false;
+    }
+    if (!this.transport.getContextToken?.(recipient.userId)) {
+      this.transport.setContextToken?.(recipient.userId, recipient.contextToken);
+    }
+    let msgId = await this.transport.sendMarkdown(recipient.userId, text);
+    if (!msgId && this.status === "running") {
+      await new Promise<void>((resolve) => setTimeout(resolve, 800));
+      if (this.transport && this.status === "running") {
+        msgId = await this.transport.sendMarkdown(recipient.userId, text);
+      }
+    }
+    return Boolean(msgId);
+  }
+
+  private async seedNotifierSessions(): Promise<void> {
+    if (!this.gatewayClient || !this.notifier) return;
+    try {
+      const sessions = await this.gatewayClient.listAllSessions();
+      for (const session of sessions) {
+        this.notifier.onSessionSnapshot(session);
+      }
+    } catch (err) {
+      channelLog.debug(`${LOG_PREFIX} Initial notifier session seed skipped:`, err);
+    }
   }
 
   async updateConfig(config: Partial<ChannelConfig>): Promise<void> {
@@ -275,6 +374,9 @@ export class WeixinIlinkAdapter extends ChannelAdapter {
 
     if (newOptions) {
       this.config = mergeDefinedConfig(this.config, newOptions);
+      if (this.transport && this.config.notifyUserId && this.config.notifyContextToken) {
+        this.transport.setContextToken(this.config.notifyUserId, this.config.notifyContextToken);
+      }
     }
 
     const shouldRestart = wasRunning && didConfigValuesChange(
@@ -379,7 +481,9 @@ export class WeixinIlinkAdapter extends ChannelAdapter {
           for (const msg of response.msgs) {
             if (!this.pollingActive || generation !== this.pollingGeneration) break;
             if (msg.message_type === 1) {
-              void this.handleInboundMessage(msg);
+              void this.handleInboundMessage(msg).catch((err) => {
+                channelLog.error(`${LOG_PREFIX} Unhandled error in handleInboundMessage:`, err);
+              });
             }
           }
         }
@@ -425,15 +529,51 @@ export class WeixinIlinkAdapter extends ChannelAdapter {
       return;
     }
 
-    // Cache context_token (per-message, no expiry)
+    // Cache & persist context_token (per-message, no expiry) so proactive
+    // session notifications survive CodeMux restarts.
+    const wasNotificationReady = Boolean(this.getNotificationRecipient());
     if (msg.context_token && this.transport) {
       this.transport.setContextToken(userId, msg.context_token);
+      if (
+        this.config.notifyUserId !== userId ||
+        this.config.notifyContextToken !== msg.context_token
+      ) {
+        this.config = {
+          ...this.config,
+          notifyUserId: userId,
+          notifyContextToken: msg.context_token,
+        };
+        this.emit("options.updated", {
+          notifyUserId: userId,
+          notifyContextToken: msg.context_token,
+        });
+      }
     }
 
     const text = this.extractText(msg);
     const hasImage = (msg.item_list ?? []).some((it) => it.type === 2);
     if (!text && !hasImage) {
       channelLog.verbose(`${LOG_PREFIX} Inbound msg from ${userId} had no text`);
+      return;
+    }
+
+    // If sessionNotifications was already turned on in Settings and this is the
+    // very first message activating context_token, confirm activation cleanly
+    // when the user sends a short greeting/ping instead of spawning a surprise AI session.
+    if (
+      !wasNotificationReady &&
+      Boolean(this.getNotificationRecipient()) &&
+      this.config.sessionNotifications &&
+      text &&
+      !text.startsWith("/") &&
+      !this.sessionMapper.getTempSession(userId) &&
+      !this.pendingPrompts.has(userId) &&
+      text.length <= 16
+    ) {
+      await this.transport?.sendMarkdown(
+        userId,
+        "🔔 微信会话通知已激活！当任意会话运行完成、出错或需要你确认问题时，都会在这里提醒你。（发送 `/help` 可查看对话命令）",
+      );
       return;
     }
 
@@ -501,14 +641,80 @@ export class WeixinIlinkAdapter extends ChannelAdapter {
       return;
     }
 
+    const pendingPrompt = this.pendingPrompts.get(chatId);
+    if (pendingPrompt && this.gatewayClient) {
+      const trimmed = text.trim();
+      if (pendingPrompt.kind === "permission") {
+        const num = parseInt(trimmed, 10);
+        if (!isNaN(num) && num >= 1 && num <= pendingPrompt.options.length) {
+          const chosen = pendingPrompt.options[num - 1];
+          this.pendingPrompts.delete(chatId);
+          try {
+            await this.gatewayClient.replyPermission({
+              permissionId: pendingPrompt.id,
+              optionId: chosen.id,
+            });
+            await this.transport?.sendMarkdown(chatId, `✅ 已确认权限：${chosen.label}`);
+            channelLog.info(`${LOG_PREFIX} Replied to permission ${pendingPrompt.id} with ${chosen.id}`);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            channelLog.warn(`${LOG_PREFIX} Failed to reply to permission ${pendingPrompt.id}: ${msg}`);
+            await this.transport?.sendMarkdown(
+              chatId,
+              /INTERACTION_ALREADY_RESOLVED|No engine binding/i.test(msg)
+                ? "ℹ️ 该权限请求已在其他端处理完成。"
+                : `⚠️ 权限回复失败：${msg}`,
+            );
+          }
+          return;
+        }
+      } else if (pendingPrompt.kind === "question") {
+        this.pendingPrompts.delete(chatId);
+        const num = parseInt(trimmed, 10);
+        const answer =
+          !isNaN(num) && num >= 1 && num <= pendingPrompt.optionLabels.length
+            ? pendingPrompt.optionLabels[num - 1]
+            : trimmed;
+        try {
+          await this.gatewayClient.replyQuestion({
+            questionId: pendingPrompt.id,
+            answers: [[answer]],
+          });
+          await this.transport?.sendMarkdown(chatId, `✅ 已提交回复：${answer}`);
+          channelLog.info(`${LOG_PREFIX} Replied to notification question ${pendingPrompt.id}`);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          channelLog.warn(`${LOG_PREFIX} Failed to reply to notification question ${pendingPrompt.id}: ${msg}`);
+          await this.transport?.sendMarkdown(
+            chatId,
+            /INTERACTION_ALREADY_RESOLVED|No engine binding/i.test(msg)
+              ? "ℹ️ 该问题已在其他端处理完成。"
+              : `⚠️ 回复提交失败：${msg}`,
+          );
+        }
+        return;
+      }
+    }
+
     const pendingQ = this.sessionMapper.getPendingQuestion(chatId);
     if (pendingQ && this.gatewayClient) {
       this.sessionMapper.clearPendingQuestion(chatId);
-      await this.gatewayClient.replyQuestion({
-        questionId: pendingQ.questionId,
-        answers: [[text]],
-      });
-      channelLog.info(`${LOG_PREFIX} Replied to question ${pendingQ.questionId} with freeform answer`);
+      try {
+        await this.gatewayClient.replyQuestion({
+          questionId: pendingQ.questionId,
+          answers: [[text]],
+        });
+        channelLog.info(`${LOG_PREFIX} Replied to question ${pendingQ.questionId} with freeform answer`);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        channelLog.warn(`${LOG_PREFIX} Failed to reply to P2P question ${pendingQ.questionId}: ${msg}`);
+        await this.transport?.sendMarkdown(
+          chatId,
+          /INTERACTION_ALREADY_RESOLVED|No engine binding/i.test(msg)
+            ? "ℹ️ 该问题已在其他端处理完成。"
+            : `⚠️ 回复提交失败：${msg}`,
+        );
+      }
       return;
     }
 
@@ -595,12 +801,42 @@ export class WeixinIlinkAdapter extends ChannelAdapter {
         await this.handleSwitchCommand(chatId);
         break;
 
+      case "notify":
+        await this.handleNotifyCommand(chatId, command.args);
+        break;
+
       default:
         await this.transport.sendMarkdown(
           chatId,
           `📋 未知命令：\`/${command.command}\`。使用 \`/help\` 查看可用命令。`,
         );
     }
+  }
+
+  /** /notify [on|off] — inspect or toggle proactive session notifications from WeChat. */
+  private async handleNotifyCommand(chatId: string, args: string[]): Promise<void> {
+    if (!this.transport) return;
+    const sub = args[0]?.toLowerCase();
+    if (sub === "on" || sub === "enable" || sub === "1") {
+      this.config = { ...this.config, sessionNotifications: true };
+      this.emit("options.updated", { sessionNotifications: true });
+      await this.transport.sendMarkdown(
+        chatId,
+        "🔔 已开启微信会话通知！当任意会话完成、报错或需要你回答问题时将在此提醒。",
+      );
+      return;
+    }
+    if (sub === "off" || sub === "disable" || sub === "0") {
+      this.config = { ...this.config, sessionNotifications: false };
+      this.emit("options.updated", { sessionNotifications: false });
+      await this.transport.sendMarkdown(chatId, "🔕 已关闭微信会话通知。");
+      return;
+    }
+    const statusLabel = this.config.sessionNotifications ? "已开启 🔔" : "已关闭 🔕";
+    await this.transport.sendMarkdown(
+      chatId,
+      `📋 微信会话通知当前状态：**${statusLabel}**\n\n可用命令：\n- \`/notify on\` 开启通知\n- \`/notify off\` 关闭通知`,
+    );
   }
 
   /** /new — create a new session under the last selected project. */
@@ -924,16 +1160,35 @@ export class WeixinIlinkAdapter extends ChannelAdapter {
     this.gatewayClient.on("message.part.updated", (data) => {
       channelLog.verbose(`${LOG_PREFIX} <gw> message.part.updated session=${data.sessionId} part.type=${data.part.type}`);
       this.handlePartUpdated(data.sessionId, data.part);
+      this.notifier?.onPartUpdated(data.sessionId, data.part);
     });
     this.gatewayClient.on("message.updated", (data) => {
       channelLog.verbose(`${LOG_PREFIX} <gw> message.updated session=${data.sessionId} role=${data.message.role} completed=${data.message.time?.completed ?? "n/a"} hasError=${!!data.message.error}`);
       this.handleMessageCompleted(data.sessionId, data.message);
+      this.notifier?.onMessageUpdated(data.sessionId, data.message);
+    });
+    this.gatewayClient.on("session.created", (data) => {
+      this.notifier?.onSessionSnapshot(data.session);
+    });
+    this.gatewayClient.on("session.updated", (data) => {
+      this.notifier?.onSessionSnapshot(data.session);
+    });
+    this.gatewayClient.on("catalog.updated", (snapshot) => {
+      this.notifier?.onCatalogUpdated(snapshot);
     });
     this.gatewayClient.on("permission.asked", (data) => {
       this.handlePermissionAsked(data.permission);
+      this.notifier?.onPermissionAsked(data.permission);
+    });
+    this.gatewayClient.on("permission.replied", (data) => {
+      this.notifier?.onPermissionReplied(data.permissionId);
     });
     this.gatewayClient.on("question.asked", (data) => {
       this.handleQuestionAsked(data.question);
+      this.notifier?.onQuestionAsked(data.question);
+    });
+    this.gatewayClient.on("question.replied", (data) => {
+      this.notifier?.onQuestionReplied(data.questionId);
     });
   }
 
@@ -944,7 +1199,7 @@ export class WeixinIlinkAdapter extends ChannelAdapter {
     }
     const p2pChatId = this.sessionMapper.findP2PChatByTempConversation(conversationId);
     if (!p2pChatId) {
-      channelLog.warn(`${LOG_PREFIX} handleMessageCompleted: no P2P chat mapped for conversation=${conversationId}`);
+      channelLog.verbose(`${LOG_PREFIX} handleMessageCompleted: no P2P chat mapped for conversation=${conversationId}`);
       return;
     }
     channelLog.verbose(`${LOG_PREFIX} handleMessageCompleted: routing to P2P chat=${p2pChatId}`);

@@ -5,6 +5,7 @@ import type {
   ChangesetFile,
   ChangesetState,
   ChatState,
+  ChatSummary,
   SessionState,
 } from "@microsoft/agent-host-protocol";
 import type {
@@ -126,6 +127,32 @@ function classifyChangesetFile(file: ChangesetFile): UnifiedSessionFileItem["kin
   return "modified";
 }
 
+export function isSubagentChat(
+  chat: Pick<ChatSummary, "origin"> & { resource?: string },
+  chatUri = chat.resource ?? "",
+): boolean {
+  if (chat.origin?.kind === "tool") return true;
+  if (/^ahp-chat:\/\/subagent\//i.test(chatUri) || /\/subagent\//i.test(chatUri)) return true;
+  return false;
+}
+
+export function isSubagentOfChat(
+  sub: ChatSummary,
+  rootChatUri: string,
+  chatsByResource: ReadonlyMap<string, ChatSummary>,
+): boolean {
+  if (!isSubagentChat(sub)) return false;
+  let current: ChatSummary | undefined = sub;
+  const visited = new Set<string>();
+  while (current && current.origin?.kind === "tool") {
+    if (visited.has(current.resource)) return false;
+    visited.add(current.resource);
+    if (current.origin.chat === rootChatUri) return true;
+    current = chatsByResource.get(current.origin.chat);
+  }
+  return false;
+}
+
 export function projectSessionWorkspace(
   sessionId: string,
   directory: string,
@@ -140,6 +167,7 @@ export function projectSessionWorkspace(
       : "");
   const backgroundTasks: UnifiedBackgroundTask[] = [];
   const seenSubagentChats = new Set<string>();
+  const chatsByResource = new Map((session?.chats ?? []).map((item) => [item.resource, item]));
 
   for (const work of chat?.backgroundWork ?? []) {
     const meta = work._meta as Record<string, unknown> | undefined;
@@ -162,22 +190,25 @@ export function projectSessionWorkspace(
         ...(stoppable ? { stoppable: true } : {}),
       });
     } else {
-      if ("chat" in work && typeof work.chat === "string") {
-        seenSubagentChats.add(work.chat);
+      const subChatUri = "chat" in work && typeof work.chat === "string" ? work.chat : undefined;
+      if (subChatUri) {
+        seenSubagentChats.add(subChatUri);
       }
+      const matchedSummary = subChatUri ? chatsByResource.get(subChatUri) : undefined;
       backgroundTasks.push({
         id: work.id,
         kind: "subagent",
-        label: work.label?.trim() || work.id,
+        label: work.label?.trim() || matchedSummary?.title?.trim() || work.id,
         ...(work.startedAt ? { startedAt: work.startedAt } : {}),
         status: "running",
         ...(stoppable ? { stoppable: true } : {}),
+        previewable: Boolean(subChatUri),
       });
     }
   }
 
   for (const sub of session?.chats ?? []) {
-    if (sub.origin?.kind !== "tool" || sub.origin.chat !== chatUri || sub.interactivity === "hidden") continue;
+    if (sub.interactivity === "hidden" || !isSubagentOfChat(sub, chatUri, chatsByResource)) continue;
     if (seenSubagentChats.has(sub.resource)) continue;
     const isRunning = (sub.status & SESSION_FLAGS.active) !== 0;
     backgroundTasks.push({
@@ -186,6 +217,7 @@ export function projectSessionWorkspace(
       label: sub.title?.trim() || "Subagent",
       ...(sub.modifiedAt ? { startedAt: sub.modifiedAt } : {}),
       status: isRunning ? "running" : "completed",
+      previewable: true,
     });
   }
 

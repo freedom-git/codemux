@@ -29,6 +29,12 @@ export interface WeixinIlinkConfig {
   accountId: string;
   /** Auto-approve all permission requests from engines */
   autoApprovePermissions: boolean;
+  /** Send WeChat notifications when sessions finish, error, or await human input */
+  sessionNotifications: boolean;
+  /** Persisted WeChat user ID to receive proactive session notifications */
+  notifyUserId: string;
+  /** Persisted iLink context_token for proactive outbound push across restarts */
+  notifyContextToken: string;
   /** Gateway WebSocket URL */
   gatewayUrl: string;
 }
@@ -38,6 +44,9 @@ export const DEFAULT_WEIXIN_ILINK_CONFIG: WeixinIlinkConfig = {
   baseUrl: ILINK_BASE_URL,
   accountId: "",
   autoApprovePermissions: true,
+  sessionNotifications: false,
+  notifyUserId: "",
+  notifyContextToken: "",
   gatewayUrl: `ws://127.0.0.1:${GATEWAY_PORT}`,
 };
 

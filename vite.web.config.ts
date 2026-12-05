@@ -45,6 +45,7 @@ export default defineConfig({
       strategies: "generateSW",
       injectRegister: false,
       registerType: "prompt",
+      useCredentials: true,
       scope: "/",
       includeAssets: ["assets/apple-touch-icon.png", "assets/favicon-32x32.png", "assets/favicon-16x16.png", "assets/logo.png"],
       manifest: {

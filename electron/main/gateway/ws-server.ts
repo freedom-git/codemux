@@ -22,6 +22,7 @@ import { conversationStore } from "../services/conversation-store";
 import { canonicalCodexEngineType, canonicalCodexProjectId, canonicalCodexThreadId } from "../engines/codex/conversation-migration";
 import { scheduledTaskService } from "../services/scheduled-task-service";
 import { orchestratorService } from "../services/orchestrator-service";
+import { webPushService } from "../services/web-push-service";
 import { getTerminalService } from "../services/terminal-service";
 import { getSettingsPath } from "../services/app-paths";
 import {
@@ -60,7 +61,12 @@ import {
   type FileExistsRequest,
   type SessionWorkspaceGetRequest,
   type SessionWorkspacePreviewFileRequest,
+  type SessionWorkspacePreviewSubagentRequest,
   type SessionBackgroundStopRequest,
+  type WebPushStatusRequest,
+  type WebPushSubscribeRequest,
+  type WebPushUnsubscribeRequest,
+  type WebPushTestRequest,
 } from "../../../src/types/unified";
 import { isCodexServiceTier, isReasoningEffort } from "../../../src/types/unified";
 
@@ -107,6 +113,7 @@ export class GatewayServer {
     this.authValidator = options?.authValidator;
     this.requestValidator = options?.requestValidator;
     orchestratorService.init(engineManager);
+    webPushService.init(engineManager);
     this.subscribeToEngineEvents();
 
     onFileChange((event) => {
@@ -185,6 +192,7 @@ export class GatewayServer {
   close(): Promise<void> {
     if (this.closePromise) return this.closePromise;
     unwatchAll();
+    webPushService.shutdown();
     this.unsubscribeSettings?.();
     this.unsubscribeSettings = null;
     if (this.pingInterval) {
@@ -912,12 +920,46 @@ export class GatewayServer {
         return this.engineManager.previewSessionFile(req.sessionId, req.fileId);
       }
 
+      case GatewayRequestType.SESSION_WORKSPACE_PREVIEW_SUBAGENT: {
+        const req = p as SessionWorkspacePreviewSubagentRequest;
+        if (!nonEmptyString(req?.sessionId) || !nonEmptyString(req?.taskId)) {
+          throw Object.assign(new Error("sessionId and taskId are required"), { code: "INVALID_PARAMS" });
+        }
+        return this.engineManager.previewSessionSubagent(req.sessionId, req.taskId);
+      }
+
       case GatewayRequestType.SESSION_BACKGROUND_STOP: {
         const req = p as SessionBackgroundStopRequest;
         if (!nonEmptyString(req?.sessionId) || !nonEmptyString(req?.taskId)) {
           throw Object.assign(new Error("sessionId and taskId are required"), { code: "INVALID_PARAMS" });
         }
         return this.engineManager.stopSessionBackgroundTask(req.sessionId, req.taskId);
+      }
+
+      case GatewayRequestType.WEB_PUSH_STATUS: {
+        const req = (p ?? {}) as WebPushStatusRequest;
+        return webPushService.getStatus(typeof req.endpoint === "string" ? req.endpoint : undefined);
+      }
+
+      case GatewayRequestType.WEB_PUSH_SUBSCRIBE: {
+        const req = p as WebPushSubscribeRequest;
+        if (!nonEmptyString(req?.endpoint) || !nonEmptyString(req?.keys?.p256dh) || !nonEmptyString(req?.keys?.auth)) {
+          throw Object.assign(new Error("endpoint and keys (p256dh, auth) are required"), { code: "INVALID_PARAMS" });
+        }
+        return webPushService.subscribe(req, client.id);
+      }
+
+      case GatewayRequestType.WEB_PUSH_UNSUBSCRIBE: {
+        const req = p as WebPushUnsubscribeRequest;
+        if (!nonEmptyString(req?.endpoint)) {
+          throw Object.assign(new Error("endpoint is required"), { code: "INVALID_PARAMS" });
+        }
+        return webPushService.unsubscribe(req.endpoint);
+      }
+
+      case GatewayRequestType.WEB_PUSH_TEST: {
+        const req = (p ?? {}) as WebPushTestRequest;
+        return await webPushService.sendTestNotification(typeof req.endpoint === "string" ? req.endpoint : undefined);
       }
 
       default:

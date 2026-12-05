@@ -838,6 +838,10 @@ export interface LocaleDict {
     weixinIlinkLogoutConfirm: string;
     weixinIlinkLoginRequiredHint: string;
     weixinIlinkSessionExpired: string;
+    weixinSessionNotifications: string;
+    weixinSessionNotificationsDesc: string;
+    weixinNotificationActivateHint: string;
+    weixinNotificationReadyHint: string;
     appId: string;
     appIdPlaceholder: string;
     appSecret: string;
@@ -1143,6 +1147,38 @@ export interface LocaleDict {
     binaryNotPreviewable: string;
     contentTruncated: string;
     previewLoadFailed: string;
+    readOnlyBadge: string;
+    runningBadge: string;
+    errorBadge: string;
+    viewSubagent: string;
+    prevSubagent: string;
+    nextSubagent: string;
+    subagentEmpty: string;
+    subagentLoadFailed: string;
+  };
+  webPush: {
+    sectionTitle: string;
+    cardTitle: string;
+    cardDesc: string;
+    badge: string;
+    enabledOnDevice: string;
+    disabledOnDevice: string;
+    desktopSubscribedCount: string;
+    desktopNoneSubscribed: string;
+    desktopGuide: string;
+    iosInstallHint: string;
+    insecureContextHint: string;
+    permissionDeniedHint: string;
+    unsupportedHint: string;
+    sendTest: string;
+    sendingTest: string;
+    testSentSuccess: string;
+    testSentFailed: string;
+    subscribeFailed: string;
+    bannerPrompt: string;
+    bannerEnable: string;
+    bannerEnabling: string;
+    bannerDismiss: string;
   };
 }
 
@@ -1984,6 +2020,10 @@ export const en: LocaleDict = {
     weixinIlinkLogoutConfirm: "Log out the current WeChat account? This stops the bot and clears all saved session bindings on this device. The remote WeChat session may stay valid until it expires server-side.",
     weixinIlinkLoginRequiredHint: "Click Login and scan the QR code first.",
     weixinIlinkSessionExpired: "WeChat session expired — please scan the QR code again to re-login.",
+    weixinSessionNotifications: "Session Notifications",
+    weixinSessionNotificationsDesc: "Push a WeChat message when any session finishes, fails, or needs your input",
+    weixinNotificationActivateHint: "Send any message (e.g. \"hi\" or /notify on) to this bot in WeChat once to activate outbound notifications.",
+    weixinNotificationReadyHint: "Active — you can also reply directly in WeChat when a session asks a question.",
     appId: "App ID",
     appIdPlaceholder: "Enter Feishu / Lark App ID",
     appSecret: "App Secret",
@@ -2282,5 +2322,37 @@ export const en: LocaleDict = {
     binaryNotPreviewable: "Binary file cannot be previewed as text.",
     contentTruncated: "Large file truncated to 512 KB for preview.",
     previewLoadFailed: "Failed to load file preview.",
+    readOnlyBadge: "Read-only",
+    runningBadge: "Running",
+    errorBadge: "Failed",
+    viewSubagent: "View transcript",
+    prevSubagent: "Previous subagent",
+    nextSubagent: "Next subagent",
+    subagentEmpty: "No transcript messages yet.",
+    subagentLoadFailed: "Failed to load subagent transcript.",
+  },
+  webPush: {
+    sectionTitle: "Push Notifications",
+    cardTitle: "Native Device Push (Web Push)",
+    cardDesc: "Deliver end-to-end encrypted lock-screen alerts via Apple APNs / Google FCM when a session finishes, errors, or needs your input — no message quota or 24-hour expiry.",
+    badge: "VAPID",
+    enabledOnDevice: "Active on this device (receives alerts in background & lock screen)",
+    disabledOnDevice: "Not enabled on this device",
+    desktopSubscribedCount: "{count} browser/mobile device(s) subscribed",
+    desktopNoneSubscribed: "No mobile/browser devices subscribed yet",
+    desktopGuide: "Open your remote access link on your phone (on iPhone: tap Share → Add to Home Screen first), then toggle this switch in Settings on that device.",
+    iosInstallHint: "On iPhone / iPad, tap Share → Add to Home Screen in Safari first, then open CodeMux from your Home Screen icon to enable native Apple APNs lock-screen notifications.",
+    insecureContextHint: "Web Push requires HTTPS (such as Microsoft Dev Tunnels or Cloudflare Tunnel) or localhost.",
+    permissionDeniedHint: "Notification permission is blocked for this site. Re-enable notifications in your device / browser settings and try again.",
+    unsupportedHint: "This browser does not support Web Push notifications.",
+    sendTest: "Send Test Alert",
+    sendingTest: "Sending…",
+    testSentSuccess: "Test notification sent ({count} delivered).",
+    testSentFailed: "Failed to send test notification: {error}",
+    subscribeFailed: "Could not enable push notifications: {error}",
+    bannerPrompt: "Enable lock-screen alerts when tasks finish or need your input?",
+    bannerEnable: "Enable",
+    bannerEnabling: "Enabling…",
+    bannerDismiss: "Dismiss",
   },
 };

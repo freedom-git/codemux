@@ -29,6 +29,23 @@ const DevicesLazy = lazy(() => import("./pages/Devices"));
 const Settings = () => <Suspense fallback={<PageFallback />}><SettingsLazy /></Suspense>;
 const Devices = () => <Suspense fallback={<PageFallback />}><DevicesLazy /></Suspense>;
 
+function ServiceWorkerNavigationBridge(props: ParentProps) {
+  const navigate = useNavigate();
+  onMount(() => {
+    if (isElectron() || typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
+    const handleMessage = (event: MessageEvent) => {
+      if (event.data?.type !== "CODEMUX_OPEN_SESSION") return;
+      const sessionId = typeof event.data.sessionId === "string" ? event.data.sessionId.trim() : "";
+      if (window.location.pathname !== "/chat") {
+        navigate(sessionId ? `/chat?session=${encodeURIComponent(sessionId)}` : "/chat");
+      }
+    };
+    navigator.serviceWorker.addEventListener("message", handleMessage);
+    onCleanup(() => navigator.serviceWorker.removeEventListener("message", handleMessage));
+  });
+  return <>{props.children}</>;
+}
+
 // Use HashRouter for Electron (file:// protocol) and regular Router for web
 // HashRouter uses URL hashes (#/path) which work with file:// protocol
 const AppRouter: ParentComponent = (props) => {
@@ -36,7 +53,7 @@ const AppRouter: ParentComponent = (props) => {
   if (isElectron() && window.location.protocol === "file:") {
     return <HashRouter>{props.children}</HashRouter>;
   }
-  return <Router>{props.children}</Router>;
+  return <Router root={ServiceWorkerNavigationBridge}>{props.children}</Router>;
 };
 
 // Redirect component for /login route

@@ -748,7 +748,7 @@ export function SessionTurn(props: SessionTurnProps) {
             </div>
           </Show>
 
-          <Show when={stepsExpanded() && stepsLoading()}>
+          <Show when={stepsExpanded() && stepsLoading() && !compactSegments().some(isCompactStep)}>
             <div class={styles.stepsContent}>
               <div class="flex items-center gap-2 px-3 py-2 text-sm" style={{ color: "var(--color-text-secondary)" }}>
                 <TextShimmer text={t().steps.loadingSteps} />

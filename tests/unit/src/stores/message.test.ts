@@ -154,6 +154,17 @@ describe("replaceMessageParts", () => {
     expect(messageStore.part.other).toEqual([other]);
   });
 
+  it("reuses existing part references when an identical snapshot is re-applied", () => {
+    replaceMessageParts("reply", [textPart("text-1", "Stable answer"), textPart("text-2", "Second block")]);
+    const beforeArray = messageStore.part.reply;
+    const beforeFirst = messageStore.part.reply[0];
+
+    replaceMessageParts("reply", [textPart("text-1", "Stable answer"), textPart("text-2", "Second block")]);
+
+    expect(messageStore.part.reply).toBe(beforeArray);
+    expect(messageStore.part.reply[0]).toBe(beforeFirst);
+  });
+
   it("restores explicit item order and phases from an authoritative snapshot", () => {
     const final: TextPart = { ...textPart("a-final", "The answer"), order: 2, phase: "final" };
     const partial: TextPart = { ...textPart("m-partial", "An initial result"), order: 1, phase: "partial" };

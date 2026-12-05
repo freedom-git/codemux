@@ -16,6 +16,7 @@ import {
   type EngineType,
   type EngineInfo,
   type EngineCapabilities,
+  type EngineCatalogSnapshot,
   type AgentMode,
   type UnifiedSession,
   type UnifiedMessage,
@@ -49,6 +50,7 @@ export interface GatewayWsClientEvents {
   "message.updated": (data: { sessionId: string; message: UnifiedMessage }) => void;
   "session.updated": (data: { session: UnifiedSession }) => void;
   "session.created": (data: { session: UnifiedSession }) => void;
+  "catalog.updated": (data: EngineCatalogSnapshot) => void;
   "permission.asked": (data: { permission: UnifiedPermission }) => void;
   "permission.replied": (data: { permissionId: string; optionId: string }) => void;
   "question.asked": (data: { question: UnifiedQuestion }) => void;

@@ -8,6 +8,9 @@ export interface ChannelManagerRoutes {
   startChannel(type: string): Promise<void>;
   stopChannel(type: string): Promise<void>;
   getStatus(type: string): unknown | undefined;
+  logoutChannel?(type: string): Promise<void>;
+  getWeixinQrCode?(baseUrl?: string): Promise<unknown>;
+  pollWeixinQrStatus?(qrcode: string, baseUrl?: string): Promise<unknown>;
 }
 
 /** Keys whose values are treated as secrets and redacted in GET responses. */
@@ -143,6 +146,61 @@ export async function handleChannelRoutes(
   if (statusType && req.method === "GET") {
     if (!requireAuth(req, res, authStore)) return true;
     sendJson(res, channelManager.getStatus(statusType) ?? null);
+    return true;
+  }
+
+  const logoutType = getChannelType(pathname, "/logout");
+  if (logoutType && req.method === "POST") {
+    if (!requireAuth(req, res, authStore)) return true;
+    if (!channelManager.logoutChannel) {
+      sendJson(res, { error: "Channel logout not supported" }, 404);
+      return true;
+    }
+    try {
+      await channelManager.logoutChannel(logoutType);
+      sendJson(res, { success: true });
+    } catch (error) {
+      return sendChannelError(res, error);
+    }
+    return true;
+  }
+
+  if (pathname === "/api/channels/weixin-ilink/qrcode" && req.method === "GET") {
+    if (!requireAuth(req, res, authStore)) return true;
+    if (!channelManager.getWeixinQrCode) {
+      sendJson(res, { error: "WeChat QR login not supported" }, 404);
+      return true;
+    }
+    try {
+      const reqUrl = new URL(req.url || "", "http://localhost");
+      const baseUrl = reqUrl.searchParams.get("baseUrl") || undefined;
+      const qr = await channelManager.getWeixinQrCode(baseUrl);
+      sendJson(res, qr);
+    } catch (error) {
+      return sendChannelError(res, error);
+    }
+    return true;
+  }
+
+  if (pathname === "/api/channels/weixin-ilink/qrcode-status" && req.method === "GET") {
+    if (!requireAuth(req, res, authStore)) return true;
+    if (!channelManager.pollWeixinQrStatus) {
+      sendJson(res, { error: "WeChat QR status not supported" }, 404);
+      return true;
+    }
+    try {
+      const reqUrl = new URL(req.url || "", "http://localhost");
+      const qrcode = reqUrl.searchParams.get("qrcode") || "";
+      if (!qrcode) {
+        sendJson(res, { error: "qrcode query parameter is required" }, 400);
+        return true;
+      }
+      const baseUrl = reqUrl.searchParams.get("baseUrl") || undefined;
+      const status = await channelManager.pollWeixinQrStatus(qrcode, baseUrl);
+      sendJson(res, status);
+    } catch (error) {
+      return sendChannelError(res, error);
+    }
     return true;
   }
 

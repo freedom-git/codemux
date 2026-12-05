@@ -4,7 +4,7 @@ import { normalizeAccessUrl } from "../../shared/access-url";
 import { Auth } from "../lib/auth";
 import { logger } from "../lib/logger";
 import { isElectron } from "../lib/platform";
-import { channelAPI, getElectronAPI, remoteAccessAPI, type ChannelInfo } from "../lib/electron-api";
+import { channelAPI, getElectronAPI, remoteAccessAPI, weixinIlinkAPI, type ChannelInfo } from "../lib/electron-api";
 import { FeishuConfigModal } from "./FeishuConfigModal";
 import { ChannelConfigModal, type ConfigField } from "./ChannelConfigModal";
 import { WeixinIlinkLoginModal, type WeixinIlinkConfig } from "./WeixinIlinkLoginModal";
@@ -25,7 +25,7 @@ interface ChannelDef {
   /** Return the config fields for the generic ChannelConfigModal (omit for Feishu). */
   fields?: (t: ReturnType<typeof useI18n>["t"]) => ConfigField[];
   /** Return true when enough required fields are filled to start the channel. */
-  isConfigured: (cfg: Record<string, unknown>) => boolean;
+  isConfigured: (cfg: Record<string, unknown>, secretsConfigured?: string[]) => boolean;
 }
 
 const channelRegistry: ChannelDef[] = [
@@ -37,7 +37,8 @@ const channelRegistry: ChannelDef[] = [
     descKey: "feishuBotDesc",
     connection: "direct",
     defaultConfig: { platform: "feishu", appId: "", appSecret: "", autoApprovePermissions: true, streamingThrottleMs: 1500 },
-    isConfigured: (c) => !!(c.appId && c.appSecret),
+    isConfigured: (c, secrets = []) =>
+      !!c.appId && (!!c.appSecret || secrets.includes("appSecret")),
   },
   {
     type: "dingtalk",
@@ -53,7 +54,8 @@ const channelRegistry: ChannelDef[] = [
       { key: "robotCode", label: t().channel.robotCode, type: "text", placeholder: t().channel.robotCodePlaceholder },
       { key: "autoApprovePermissions", label: t().channel.autoApprove, type: "toggle", disabled: true },
     ],
-    isConfigured: (c) => !!(c.appKey && c.appSecret),
+    isConfigured: (c, secrets = []) =>
+      !!c.appKey && (!!c.appSecret || secrets.includes("appSecret")),
   },
   {
     type: "telegram",
@@ -68,7 +70,7 @@ const channelRegistry: ChannelDef[] = [
       { key: "webhookUrl", label: t().channel.webhookUrl, type: "text", placeholder: t().channel.webhookUrlPlaceholder },
       { key: "autoApprovePermissions", label: t().channel.autoApprove, type: "toggle", disabled: true },
     ],
-    isConfigured: (c) => !!c.botToken,
+    isConfigured: (c, secrets = []) => !!c.botToken || secrets.includes("botToken"),
   },
   {
     type: "weixin-ilink",
@@ -82,9 +84,12 @@ const channelRegistry: ChannelDef[] = [
       baseUrl: "https://ilinkai.weixin.qq.com",
       accountId: "",
       autoApprovePermissions: true,
+      sessionNotifications: false,
+      notifyUserId: "",
+      notifyContextToken: "",
       streamingThrottleMs: 1500,
     },
-    isConfigured: (c) => !!c.botToken,
+    isConfigured: (c, secrets = []) => !!c.botToken || secrets.includes("botToken"),
   },
   {
     type: "teams",
@@ -136,6 +141,8 @@ interface ChannelState {
   load: () => Promise<void>;
   toggle: () => Promise<void>;
   save: (cfg: Record<string, unknown>) => Promise<void>;
+  patchOptions: (patch: Record<string, unknown>) => Promise<void>;
+  logout?: () => Promise<void>;
 }
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -184,7 +191,7 @@ function createChannelState(def: ChannelDef): ChannelState {
         await channelAPI.stop(def.type);
         setStatus({ type: def.type, name: def.type, status: "stopped" });
       } else {
-        if (!def.isConfigured(config())) {
+        if (!def.isConfigured(config(), secretsConfigured())) {
           setConfigOpen(true);
           return;
         }
@@ -203,6 +210,9 @@ function createChannelState(def: ChannelDef): ChannelState {
   const save = async (cfg: Record<string, unknown>) => {
     await channelAPI.updateConfig(def.type, { options: cfg });
     setConfig(cfg);
+    if (cfg.botToken && !secretsConfigured().includes("botToken")) {
+      setSecretsConfigured([...secretsConfigured(), "botToken"]);
+    }
 
     if (status()?.status !== "running") {
       try {
@@ -216,11 +226,51 @@ function createChannelState(def: ChannelDef): ChannelState {
     }
   };
 
-  return { status, config, configOpen, loading, secretsConfigured, setConfigOpen, load, toggle, save };
+  const patchOptions = async (patch: Record<string, unknown>) => {
+    const prev = config();
+    setConfig({ ...prev, ...patch });
+    try {
+      await channelAPI.updateConfig(def.type, { options: patch });
+      await refreshStatus();
+    } catch (error) {
+      setConfig(prev);
+      logger.error(`[ChannelManagement] Failed to patch options for ${def.type}:`, error);
+    }
+  };
+
+  const logout = def.type === "weixin-ilink"
+    ? async () => {
+        setLoading(true);
+        try {
+          await weixinIlinkAPI.logout();
+          setSecretsConfigured([]);
+          setConfig({ ...def.defaultConfig, sessionNotifications: Boolean(config().sessionNotifications) });
+          await refreshStatus();
+        } catch (error) {
+          logger.error(`[ChannelManagement] Failed to log out ${def.type}:`, error);
+        } finally {
+          setLoading(false);
+        }
+      }
+    : undefined;
+
+  return {
+    status,
+    config,
+    configOpen,
+    loading,
+    secretsConfigured,
+    setConfigOpen,
+    load,
+    toggle,
+    save,
+    patchOptions,
+    logout,
+  };
 }
 
 // ---------------------------------------------------------------------------
-// ChannelCard — presentational component (unchanged)
+// ChannelCard — presentational component
 // ---------------------------------------------------------------------------
 
 interface ChannelCardProps {
@@ -230,7 +280,9 @@ interface ChannelCardProps {
   description: string;
   status: ChannelInfo | null;
   loading: boolean;
+  configureLabel?: string;
   onConfigure: () => void;
+  extraAction?: JSX.Element;
   onToggle: () => void;
   footer?: JSX.Element;
 }
@@ -265,12 +317,13 @@ function ChannelCard(props: ChannelCardProps) {
           </div>
         </div>
 
-        <div class="flex items-center gap-3 flex-shrink-0">
+        <div class="flex items-center gap-2.5 flex-shrink-0">
+          {props.extraAction}
           <button
             onClick={() => props.onConfigure()}
             class="px-3 py-1.5 text-xs font-medium text-gray-600 dark:text-gray-300 hover:bg-gray-900/[0.04] dark:hover:bg-white/[0.05] rounded-lg transition-colors border border-[var(--cm-hairline-strong)]"
           >
-            {t().channel.configure}
+            {props.configureLabel ?? t().channel.configure}
           </button>
           <button
             onClick={() => props.onToggle()}
@@ -371,22 +424,108 @@ export function ChannelManagementSettings() {
     );
   };
 
-  const renderChannelCard = (def: ChannelDef, state: ChannelState, footer?: JSX.Element) => (
-    <ChannelCard
-      badge={def.badge}
-      badgeClass={def.badgeClass}
-      title={(t().channel as Record<string, string>)[def.titleKey] ?? def.type}
-      description={(t().channel as Record<string, string>)[def.descKey] ?? ""}
-      status={state.status()}
-      loading={state.loading()}
-      onConfigure={() => state.setConfigOpen(true)}
-      onToggle={state.toggle}
-      footer={footer}
-    />
-  );
+  const renderWeixinFooter = (state: ChannelState) => {
+    const notifyEnabled = () => Boolean(state.config().sessionNotifications);
+    const isRunning = () => state.status()?.status === "running";
+    const notificationReady = () =>
+      Boolean(state.status()?.stats?.notificationReady) ||
+      state.secretsConfigured().includes("notifyContextToken") ||
+      Boolean(state.config().notifyContextToken);
+
+    return (
+      <div class="space-y-2" data-testid="weixin-session-notifications-section">
+        <div class="flex items-center justify-between gap-3">
+          <div class="min-w-0">
+            <div class="text-xs font-medium text-gray-800 dark:text-gray-200">
+              {t().channel.weixinSessionNotifications}
+            </div>
+            <p class="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5 leading-snug">
+              {t().channel.weixinSessionNotificationsDesc}
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={notifyEnabled()}
+            data-testid="weixin-session-notifications-toggle"
+            onClick={() => void state.patchOptions({ sessionNotifications: !notifyEnabled() })}
+            class={`relative inline-flex h-6 w-10 shrink-0 rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none cursor-pointer ${
+              notifyEnabled() ? "bg-green-600" : "bg-gray-200 dark:bg-slate-700"
+            }`}
+          >
+            <span class="sr-only">{t().channel.weixinSessionNotifications}</span>
+            <span
+              class={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
+                notifyEnabled() ? "translate-x-4" : "translate-x-0"
+              }`}
+            />
+          </button>
+        </div>
+
+        <Show when={notifyEnabled()}>
+          <Show
+            when={isRunning()}
+            fallback={
+              <p class="text-[11px] text-amber-600 dark:text-amber-400">
+                {t().channel.weixinIlinkLoginRequiredHint}
+              </p>
+            }
+          >
+            <Show
+              when={notificationReady()}
+              fallback={
+                <p class="text-[11px] text-amber-600 dark:text-amber-400">
+                  {t().channel.weixinNotificationActivateHint}
+                </p>
+              }
+            >
+              <p class="text-[11px] text-green-600 dark:text-green-400">
+                {t().channel.weixinNotificationReadyHint}
+              </p>
+            </Show>
+          </Show>
+        </Show>
+      </div>
+    );
+  };
+
+  const renderChannelCard = (def: ChannelDef, state: ChannelState, footer?: JSX.Element) => {
+    const isWeixin = def.type === "weixin-ilink";
+    const configured = () => def.isConfigured(state.config(), state.secretsConfigured());
+
+    return (
+      <ChannelCard
+        badge={def.badge}
+        badgeClass={def.badgeClass}
+        title={(t().channel as Record<string, string>)[def.titleKey] ?? def.type}
+        description={(t().channel as Record<string, string>)[def.descKey] ?? ""}
+        status={state.status()}
+        loading={state.loading()}
+        configureLabel={isWeixin && !configured() ? t().channel.login : t().channel.configure}
+        extraAction={
+          isWeixin && configured() && state.logout ? (
+            <button
+              type="button"
+              onClick={() => {
+                if (!confirm(t().channel.weixinIlinkLogoutConfirm)) return;
+                void state.logout?.();
+              }}
+              disabled={state.loading()}
+              class="px-3 py-1.5 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-500/10 rounded-lg transition-colors border border-[var(--cm-hairline-strong)]"
+            >
+              {t().channel.weixinIlinkLogout}
+            </button>
+          ) : undefined
+        }
+        onConfigure={() => state.setConfigOpen(true)}
+        onToggle={state.toggle}
+        footer={isWeixin ? renderWeixinFooter(state) : footer}
+      />
+    );
+  };
 
   return (
-    <section>
+    <section id="section-channels">
       <h2 class="cm-eyebrow !text-[11px] mb-3 px-1">
         {t().channel.channels}
       </h2>

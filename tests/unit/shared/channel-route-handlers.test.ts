@@ -202,4 +202,30 @@ describe("channel-route-handlers", () => {
 
     expect(mockRes.writeHead).toHaveBeenCalledWith(404, expect.any(Object));
   });
+
+  it("handles WeChat QR code, QR status, and channel logout routes", async () => {
+    const authHeaders = { authorization: "Bearer token" };
+    mockAuthStore.verifyToken.mockReturnValue({ valid: true, deviceId: "device-1" });
+    const extendedManager = {
+      ...mockChannelManager,
+      getWeixinQrCode: vi.fn().mockResolvedValue({ qrcode: "qr-1", qrcodeImgContent: "data:image/png;base64,AA", baseUrl: "https://ilinkai.weixin.qq.com" }),
+      pollWeixinQrStatus: vi.fn().mockResolvedValue({ status: "wait" }),
+      logoutChannel: vi.fn().mockResolvedValue(undefined),
+    };
+
+    const qrReq = createMockReq("/api/channels/weixin-ilink/qrcode?baseUrl=https%3A%2F%2Filinkai.weixin.qq.com", "GET");
+    qrReq.headers = authHeaders;
+    await handleChannelRoutes(qrReq, mockRes, "/api/channels/weixin-ilink/qrcode", mockAuthStore, extendedManager);
+    expect(extendedManager.getWeixinQrCode).toHaveBeenCalledWith("https://ilinkai.weixin.qq.com");
+
+    const statusReq = createMockReq("/api/channels/weixin-ilink/qrcode-status?qrcode=qr-1", "GET");
+    statusReq.headers = authHeaders;
+    await handleChannelRoutes(statusReq, mockRes, "/api/channels/weixin-ilink/qrcode-status", mockAuthStore, extendedManager);
+    expect(extendedManager.pollWeixinQrStatus).toHaveBeenCalledWith("qr-1", undefined);
+
+    const logoutReq = createMockReq("/api/channels/weixin-ilink/logout", "POST");
+    logoutReq.headers = authHeaders;
+    await handleChannelRoutes(logoutReq, mockRes, "/api/channels/weixin-ilink/logout", mockAuthStore, extendedManager);
+    expect(extendedManager.logoutChannel).toHaveBeenCalledWith("weixin-ilink");
+  });
 });

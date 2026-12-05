@@ -1,3 +1,5 @@
+import os from "node:os";
+import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { mockScopedLogger } = vi.hoisted(() => ({
@@ -20,11 +22,12 @@ vi.mock("../../../../../electron/main/services/logger", () => ({
 vi.mock("electron", () => ({
   app: {
     isPackaged: false,
-    getPath: vi.fn(() => process.env.RUNNER_TEMP ?? process.env.TMPDIR ?? process.cwd()),
+    getPath: vi.fn(() => path.join(os.tmpdir(), "codemux-weixin-test")),
   },
 }));
 
 import { WeixinIlinkAdapter } from "../../../../../electron/main/channels/weixin-ilink/weixin-ilink-adapter";
+import { WeixinSessionNotifier } from "../../../../../electron/main/channels/weixin-ilink/weixin-ilink-notifier";
 import { DEFAULT_WEIXIN_ILINK_CONFIG } from "../../../../../electron/main/channels/weixin-ilink/weixin-ilink-types";
 
 describe("WeixinIlinkAdapter", () => {
@@ -152,10 +155,12 @@ describe("WeixinIlinkAdapter", () => {
   });
 
   describe("logout", () => {
-    it("exposes CLEARED_CREDENTIALS static with empty botToken/accountId", () => {
+    it("exposes CLEARED_CREDENTIALS static with empty botToken/accountId/notify fields", () => {
       expect(WeixinIlinkAdapter.CLEARED_CREDENTIALS).toEqual({
         botToken: "",
         accountId: "",
+        notifyUserId: "",
+        notifyContextToken: "",
       });
     });
 
@@ -1027,6 +1032,252 @@ describe("WeixinIlinkAdapter", () => {
         options: [{ id: "ok" }],
       });
       expect(a.transport.sendMarkdown).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("session notifications & interactive replies", () => {
+    it("persists notifyUserId + notifyContextToken on inbound message and confirms initial activation", async () => {
+      const adapter = new WeixinIlinkAdapter() as any;
+      adapter.config = {
+        ...DEFAULT_WEIXIN_ILINK_CONFIG,
+        botToken: "tk",
+        accountId: "bot-1",
+        sessionNotifications: true,
+      };
+      const tokens = new Map<string, string>();
+      adapter.transport = {
+        setContextToken: vi.fn((u: string, t: string) => tokens.set(u, t)),
+        getContextToken: vi.fn((u: string) => tokens.get(u)),
+        sendText: vi.fn(async () => "m1"),
+        sendMarkdown: vi.fn(async () => "m1"),
+      };
+      adapter.handleP2PMessage = vi.fn(async () => undefined);
+
+      const persisted: any[] = [];
+      adapter.on("options.updated", (patch: any) => persisted.push(patch));
+
+      await adapter.handleInboundMessage({
+        from_user_id: "wx-user-1",
+        message_id: 100,
+        context_token: "ctx-abc",
+        item_list: [{ type: 1, text_item: { text: "hi" } }],
+      });
+
+      expect(persisted).toEqual([
+        { notifyUserId: "wx-user-1", notifyContextToken: "ctx-abc" },
+      ]);
+      expect(adapter.getInfo().stats?.notificationReady).toBe(true);
+      expect(adapter.transport.sendMarkdown).toHaveBeenCalledWith(
+        "wx-user-1",
+        expect.stringContaining("微信会话通知已激活"),
+      );
+      expect(adapter.handleP2PMessage).not.toHaveBeenCalled();
+    });
+
+    it("ignores historical completed messages on attach and notifies only after observing live activity", async () => {
+      const sent: string[] = [];
+      let enabled = true;
+      const notifier = new WeixinSessionNotifier({
+        isEnabled: () => enabled,
+        isOwnedByWeixinChat: (id) => id === "weixin-owned",
+        sendNotification: async (text) => {
+          sent.push(text);
+          return true;
+        },
+        fetchSession: async (id) => ({
+          id,
+          engineType: "copilot",
+          title: "昨日工作总结",
+          directory: "Q:/Projects/codemux",
+          time: { created: 1_000, updated: 2_000 },
+        }),
+      });
+
+      // 1) Historical completed message emitted during initial session attach -> MUST NOT notify
+      notifier.onMessageUpdated("sess-1", {
+        id: "old-msg-1",
+        sessionId: "sess-1",
+        role: "assistant",
+        time: { created: 1_000, completed: 2_000 },
+        parts: [{ id: "p1", messageId: "old-msg-1", sessionId: "sess-1", type: "text", text: "Old history" }],
+      });
+      expect(sent).toEqual([]);
+
+      // 2) Live turn starts (in-progress message) and then completes -> MUST notify once
+      notifier.onMessageUpdated("sess-1", {
+        id: "live-msg-2",
+        sessionId: "sess-1",
+        role: "assistant",
+        time: { created: 10_000 },
+        parts: [],
+      });
+      notifier.onMessageUpdated("sess-1", {
+        id: "live-msg-2",
+        sessionId: "sess-1",
+        role: "assistant",
+        time: { created: 10_000, completed: 42_000 },
+        parts: [{ id: "p2", messageId: "live-msg-2", sessionId: "sess-1", type: "text", text: "已经帮你生成好昨日日报摘要。" }],
+      });
+
+      await vi.waitFor(() => expect(sent).toHaveLength(1));
+      expect(sent[0]).toBe("✅ 会话已完成（耗时 32s）\n📌 昨日工作总结（codemux）");
+      expect(sent[0]).not.toContain("已经帮你生成好昨日日报摘要");
+
+      // 3) Disabled toggle suppresses notifications
+      enabled = false;
+      notifier.onMessageUpdated("sess-1", {
+        id: "live-msg-3",
+        sessionId: "sess-1",
+        role: "assistant",
+        time: { created: 50_000 },
+        parts: [],
+      });
+      notifier.onMessageUpdated("sess-1", {
+        id: "live-msg-3",
+        sessionId: "sess-1",
+        role: "assistant",
+        time: { created: 50_000, completed: 60_000 },
+        parts: [{ id: "p3", messageId: "live-msg-3", sessionId: "sess-1", type: "text", text: "Muted" }],
+      });
+      await new Promise((r) => setTimeout(r, 30));
+      expect(sent).toHaveLength(1);
+      notifier.dispose();
+    });
+
+    it("notifies on unattached VS Code session running -> idle transition", async () => {
+      const sent: string[] = [];
+      const notifier = new WeixinSessionNotifier({
+        isEnabled: () => true,
+        isOwnedByWeixinChat: () => false,
+        sendNotification: async (text) => {
+          sent.push(text);
+          return true;
+        },
+        fetchLatestAssistantMessage: async () => ({
+          id: "ahp-msg-1",
+          sessionId: "vs-sess-1",
+          role: "assistant",
+          time: { created: 1_000, completed: 5_000 },
+          parts: [{ id: "p1", messageId: "ahp-msg-1", sessionId: "vs-sess-1", type: "text", text: "Build succeeded." }],
+        }),
+        idleFallbackDelayMs: 20,
+      });
+
+      notifier.onSessionSnapshot({
+        id: "vs-sess-1",
+        engineType: "copilot",
+        title: "Build Task",
+        directory: "Q:/Projects/codemux",
+        activityStatus: "running",
+        time: { created: 1_000, updated: 2_000 },
+      });
+      notifier.onSessionSnapshot({
+        id: "vs-sess-1",
+        engineType: "copilot",
+        title: "Build Task",
+        directory: "Q:/Projects/codemux",
+        activityStatus: "idle",
+        time: { created: 1_000, updated: 5_000 },
+      });
+
+      await vi.waitFor(() => expect(sent).toHaveLength(1));
+      expect(sent[0]).toBe("✅ 会话已完成\n📌 Build Task（codemux）");
+      expect(sent[0]).not.toContain("Build succeeded.");
+      notifier.dispose();
+    });
+
+    it("pushes question.asked to WeChat and lets user reply by option number in WeChat", async () => {
+      const adapter = new WeixinIlinkAdapter() as any;
+      adapter.config = {
+        ...DEFAULT_WEIXIN_ILINK_CONFIG,
+        botToken: "tk",
+        accountId: "bot-1",
+        sessionNotifications: true,
+        notifyUserId: "wx-user-1",
+        notifyContextToken: "ctx-1",
+      };
+      adapter.transport = {
+        getContextToken: vi.fn(() => "ctx-1"),
+        setContextToken: vi.fn(),
+        sendText: vi.fn(async () => "m1"),
+        sendMarkdown: vi.fn(async () => "m1"),
+      };
+      adapter.gatewayClient = {
+        getSession: vi.fn(async () => ({
+          id: "web-sess-1",
+          engineType: "copilot",
+          title: "重构登录页",
+          directory: "Q:/Projects/codemux",
+          time: { created: 1, updated: 2 },
+        })),
+        replyQuestion: vi.fn(async () => undefined),
+        replyPermission: vi.fn(async () => undefined),
+      };
+      adapter.notifier = new WeixinSessionNotifier({
+        isEnabled: () => adapter.config.sessionNotifications === true,
+        isOwnedByWeixinChat: () => false,
+        sendNotification: (text: string) => adapter.sendProactiveNotification(text),
+        fetchSession: (id: string) => adapter.gatewayClient.getSession(id),
+        onInteractivePrompt: (prompt) => adapter.pendingPrompts.set("wx-user-1", prompt),
+        onInteractivePromptResolved: (kind, id) => {
+          const cur = adapter.pendingPrompts.get("wx-user-1");
+          if (cur?.kind === kind && cur.id === id) adapter.pendingPrompts.delete("wx-user-1");
+        },
+      });
+
+      adapter.notifier.onQuestionAsked({
+        id: "ask-42",
+        sessionId: "web-sess-1",
+        questions: [
+          {
+            question: "使用哪个数据库？",
+            options: [
+              { label: "PostgreSQL", description: "生产推荐" },
+              { label: "SQLite", description: "本地轻量" },
+            ],
+          },
+        ],
+      });
+
+      await vi.waitFor(() => expect(adapter.transport.sendMarkdown).toHaveBeenCalledTimes(1));
+      const pushedText = adapter.transport.sendMarkdown.mock.calls[0][1] as string;
+      expect(pushedText).toContain("❓ 会话需要你回答问题");
+      expect(pushedText).toContain("1. PostgreSQL");
+      expect(pushedText).toContain("2. SQLite");
+
+      // User replies "2" directly in WeChat
+      await adapter.handleP2PMessage("wx-user-1", "wx-user-1", "2");
+      expect(adapter.gatewayClient.replyQuestion).toHaveBeenCalledWith({
+        questionId: "ask-42",
+        answers: [["SQLite"]],
+      });
+      expect(adapter.pendingPrompts.has("wx-user-1")).toBe(false);
+    });
+
+    it("catches INTERACTION_ALREADY_RESOLVED on stale question replies without throwing", async () => {
+      const adapter = new WeixinIlinkAdapter() as any;
+      adapter.transport = {
+        sendText: vi.fn(async () => "m1"),
+        sendMarkdown: vi.fn(async () => "m1"),
+      };
+      adapter.gatewayClient = {
+        replyQuestion: vi.fn(async () => {
+          throw new Error("INTERACTION_ALREADY_RESOLVED: This question already has a different reply.");
+        }),
+      };
+      adapter.pendingPrompts.set("wx-user-1", {
+        kind: "question",
+        id: "ask-stale",
+        sessionId: "web-sess-1",
+        optionLabels: ["Yes", "No"],
+      });
+
+      await expect(adapter.handleP2PMessage("wx-user-1", "wx-user-1", "1")).resolves.toBeUndefined();
+      expect(adapter.pendingPrompts.has("wx-user-1")).toBe(false);
+      expect(adapter.transport.sendMarkdown).toHaveBeenCalledWith(
+        "wx-user-1",
+        expect.stringContaining("已在其他端处理完成"),
+      );
     });
   });
 });

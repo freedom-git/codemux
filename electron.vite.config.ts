@@ -83,7 +83,7 @@ export default defineConfig(({ command }) => ({
     server: {
       hmr: false,
       ws: false,
-      watch: { ignored: ['**/.codemux-dev/**'] },
+      watch: { ignored: ['**/.codemux-dev/**', '**/release/**', '**/out/**', '**/.worktrees/**'] },
       host: true,
       port: WEB_PORT,
       // The host's tunnel targets this configured port; never silently move it.

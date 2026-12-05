@@ -12,6 +12,7 @@ import { FileIcon } from "./FileIcon";
 import { IconQueueList } from "./icons";
 import { Spinner } from "./Spinner";
 import { SessionFilePreviewModal } from "./SessionFilePreviewModal";
+import { SessionSubagentPreviewModal } from "./SessionSubagentPreviewModal";
 import { formatMessage, useI18n } from "../lib/i18n";
 import { systemAPI } from "../lib/electron-api";
 import { isElectron } from "../lib/platform";
@@ -20,6 +21,7 @@ import type {
   UnifiedSessionFileItem,
   UnifiedSessionFilePreview,
   UnifiedSessionWorkspaceState,
+  UnifiedSubagentPreview,
 } from "../types/unified";
 
 function formatElapsed(startedAt: string | undefined, nowMs: number): string | null {
@@ -54,6 +56,7 @@ export interface SessionWorkspaceBarProps {
   /** When true, renders inline inside PromptInput's top row (parent provides `relative` positioning). */
   inline?: boolean;
   onPreviewFile: (fileId: string) => Promise<UnifiedSessionFilePreview>;
+  onPreviewSubagent?: (taskId: string) => Promise<UnifiedSubagentPreview>;
   onStopTask: (taskId: string) => Promise<void>;
 }
 
@@ -63,6 +66,7 @@ export function SessionWorkspaceBar(props: SessionWorkspaceBarProps) {
   const [fileFilter, setFileFilter] = createSignal("");
   const [stoppingIds, setStoppingIds] = createSignal<Set<string>>(new Set());
   const [activePreviewFile, setActivePreviewFile] = createSignal<UnifiedSessionFileItem | null>(null);
+  const [activePreviewSubagent, setActivePreviewSubagent] = createSignal<UnifiedBackgroundTask | null>(null);
   const [nowMs, setNowMs] = createSignal(Date.now());
 
   let containerRef: HTMLDivElement | undefined;
@@ -75,6 +79,7 @@ export function SessionWorkspaceBar(props: SessionWorkspaceBarProps) {
         setOpenPanel(null);
         setFileFilter("");
         setActivePreviewFile(null);
+        setActivePreviewSubagent(null);
       },
       { defer: true },
     ),
@@ -96,7 +101,7 @@ export function SessionWorkspaceBar(props: SessionWorkspaceBarProps) {
       }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && openPanel() && !activePreviewFile()) {
+      if (e.key === "Escape" && openPanel() && !activePreviewFile() && !activePreviewSubagent()) {
         setOpenPanel(null);
       }
     };
@@ -283,8 +288,30 @@ export function SessionWorkspaceBar(props: SessionWorkspaceBarProps) {
                   {(task) => {
                     const elapsed = createMemo(() => formatElapsed(task.startedAt, nowMs()));
                     const isStopping = createMemo(() => stoppingIds().has(task.id));
+                    const canPreview = createMemo(
+                      () => task.kind === "subagent" && task.previewable === true && Boolean(props.onPreviewSubagent),
+                    );
+                    const handleTaskClick = () => {
+                      if (!canPreview()) return;
+                      setOpenPanel(null);
+                      setActivePreviewSubagent(task);
+                    };
                     return (
-                      <div class="flex items-start justify-between gap-2.5 px-3 py-2 text-xs hover:bg-gray-50/80 dark:hover:bg-slate-800/40">
+                      <div
+                        role={canPreview() ? "button" : undefined}
+                        tabIndex={canPreview() ? 0 : undefined}
+                        title={canPreview() ? `${task.label} · ${t().sessionWorkspace.viewSubagent}` : undefined}
+                        onClick={handleTaskClick}
+                        onKeyDown={(e) => {
+                          if (canPreview() && (e.key === "Enter" || e.key === " ")) {
+                            e.preventDefault();
+                            handleTaskClick();
+                          }
+                        }}
+                        class={`flex items-start justify-between gap-2.5 px-3 py-2 text-xs hover:bg-gray-50/80 dark:hover:bg-slate-800/40 ${
+                          canPreview() ? "cursor-pointer group" : ""
+                        }`}
+                      >
                         <div class="flex items-start gap-2 min-w-0 flex-1">
                           <span class="mt-0.5 shrink-0 text-gray-500 dark:text-slate-400">
                             <Show
@@ -308,7 +335,7 @@ export function SessionWorkspaceBar(props: SessionWorkspaceBarProps) {
                           </span>
                           <div class="min-w-0 flex-1">
                             <div class="flex items-center gap-1.5 flex-wrap">
-                              <span class="font-medium text-gray-800 dark:text-slate-100 break-words">
+                              <span class="font-medium text-gray-800 dark:text-slate-100 break-words group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">
                                 {task.label}
                               </span>
                               <Show when={task.kind === "subagent"}>
@@ -340,16 +367,28 @@ export function SessionWorkspaceBar(props: SessionWorkspaceBarProps) {
                           </div>
                         </div>
 
-                        <Show when={task.stoppable && task.status === "running"}>
-                          <button
-                            type="button"
-                            disabled={isStopping()}
-                            onClick={(e) => void handleStopClick(task, e)}
-                            class="shrink-0 px-2 py-1 rounded-md border border-rose-200 dark:border-rose-800/60 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-[11px] font-medium disabled:opacity-50"
-                          >
-                            {isStopping() ? t().sessionWorkspace.stoppingTask : t().sessionWorkspace.stopTask}
-                          </button>
-                        </Show>
+                        <div class="flex items-center gap-1.5 shrink-0">
+                          <Show when={task.stoppable && task.status === "running"}>
+                            <button
+                              type="button"
+                              disabled={isStopping()}
+                              onClick={(e) => void handleStopClick(task, e)}
+                              class="shrink-0 px-2 py-1 rounded-md border border-rose-200 dark:border-rose-800/60 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-[11px] font-medium disabled:opacity-50"
+                            >
+                              {isStopping() ? t().sessionWorkspace.stoppingTask : t().sessionWorkspace.stopTask}
+                            </button>
+                          </Show>
+                          <Show when={canPreview()}>
+                            <span
+                              class="p-1 text-gray-400 dark:text-slate-500 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors"
+                              aria-hidden="true"
+                            >
+                              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="m9 18 6-6-6-6" />
+                              </svg>
+                            </span>
+                          </Show>
+                        </div>
                       </div>
                     );
                   }}
@@ -634,6 +673,18 @@ export function SessionWorkspaceBar(props: SessionWorkspaceBarProps) {
         onSelectFile={(file) => setActivePreviewFile(file)}
         onClose={() => setActivePreviewFile(null)}
       />
+
+      <Show when={props.onPreviewSubagent}>
+        {(loadSubagent) => (
+          <SessionSubagentPreviewModal
+            task={activePreviewSubagent()}
+            tasks={tasks()}
+            loadPreview={(taskId) => loadSubagent()(taskId)}
+            onSelectTask={(task) => setActivePreviewSubagent(task)}
+            onClose={() => setActivePreviewSubagent(null)}
+          />
+        )}
+      </Show>
     </>
   );
 }

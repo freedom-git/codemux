@@ -124,11 +124,15 @@ export default function EntryPage() {
 
   // WeChat iLink channel states
   const [weixinIlinkStatus, setWeixinIlinkStatus] = createSignal<ChannelInfo | null>(null);
+  const [weixinIlinkSecrets, setWeixinIlinkSecrets] = createSignal<string[]>([]);
   const [weixinIlinkConfig, setWeixinIlinkConfig] = createSignal({
     botToken: "",
     accountId: "",
     baseUrl: "https://ilinkai.weixin.qq.com",
     autoApprovePermissions: true,
+    sessionNotifications: false,
+    notifyUserId: "",
+    notifyContextToken: "",
     streamingThrottleMs: 1500,
   });
   const [weixinIlinkLoginOpen, setWeixinIlinkLoginOpen] = createSignal(false);
@@ -605,16 +609,41 @@ export default function EntryPage() {
 
       const config = await channelAPI.getConfig("weixin-ilink");
       if (config?.options) {
+        const secrets = Array.isArray(config.options.secretsConfigured)
+          ? (config.options.secretsConfigured as string[])
+          : [];
+        setWeixinIlinkSecrets(secrets);
         setWeixinIlinkConfig({
           botToken: (config.options.botToken as string) || "",
           accountId: (config.options.accountId as string) || "",
           baseUrl: (config.options.baseUrl as string) || "https://ilinkai.weixin.qq.com",
           autoApprovePermissions: config.options.autoApprovePermissions !== false,
+          sessionNotifications: config.options.sessionNotifications === true,
+          notifyUserId: (config.options.notifyUserId as string) || "",
+          notifyContextToken: (config.options.notifyContextToken as string) || "",
           streamingThrottleMs: (config.options.streamingThrottleMs as number) || 1500,
         });
       }
     } catch (err) {
       logger.error("[EntryPage] Failed to load WeChat iLink status:", err);
+    }
+  };
+
+  const isWeixinIlinkConfigured = () =>
+    (Boolean(weixinIlinkConfig().botToken) || weixinIlinkSecrets().includes("botToken")) &&
+    Boolean(weixinIlinkConfig().accountId);
+
+  const handleWeixinNotifyToggle = async () => {
+    const prev = weixinIlinkConfig();
+    const nextVal = !prev.sessionNotifications;
+    setWeixinIlinkConfig({ ...prev, sessionNotifications: nextVal });
+    try {
+      await channelAPI.updateConfig("weixin-ilink", { options: { sessionNotifications: nextVal } });
+      const status = await channelAPI.getStatus("weixin-ilink");
+      if (status) setWeixinIlinkStatus(status);
+    } catch (err) {
+      setWeixinIlinkConfig(prev);
+      logger.error("[EntryPage] Failed to update WeChat notification setting:", err);
     }
   };
 
@@ -628,8 +657,7 @@ export default function EntryPage() {
         await channelAPI.stop("weixin-ilink");
         setWeixinIlinkStatus({ type: "weixin-ilink", name: "WeChat iLink", status: "stopped" });
       } else {
-        const cfg = weixinIlinkConfig();
-        if (!cfg.botToken || !cfg.accountId) {
+        if (!isWeixinIlinkConfigured()) {
           setWeixinIlinkLoginOpen(true);
           setWeixinIlinkLoading(false);
           return;
@@ -653,17 +681,24 @@ export default function EntryPage() {
     botToken: string;
     accountId: string;
     baseUrl?: string;
+    notifyUserId?: string;
   }) => {
     const config = {
       botToken: loginData.botToken,
       accountId: loginData.accountId,
       baseUrl: loginData.baseUrl || "https://ilinkai.weixin.qq.com",
       autoApprovePermissions: weixinIlinkConfig().autoApprovePermissions,
+      sessionNotifications: weixinIlinkConfig().sessionNotifications,
+      notifyUserId: loginData.notifyUserId || weixinIlinkConfig().notifyUserId || "",
+      notifyContextToken: "",
       streamingThrottleMs: weixinIlinkConfig().streamingThrottleMs,
     };
 
     await channelAPI.updateConfig("weixin-ilink", { options: config });
     setWeixinIlinkConfig(config);
+    if (!weixinIlinkSecrets().includes("botToken")) {
+      setWeixinIlinkSecrets([...weixinIlinkSecrets(), "botToken"]);
+    }
 
     const status = weixinIlinkStatus();
     if (status?.status !== "running") {
@@ -686,11 +721,14 @@ export default function EntryPage() {
     setWeixinIlinkLoading(true);
     try {
       await weixinIlinkAPI.logout();
+      setWeixinIlinkSecrets([]);
       // Reset local config snapshot so the UI immediately reflects logged-out state.
       setWeixinIlinkConfig({
         ...weixinIlinkConfig(),
         botToken: "",
         accountId: "",
+        notifyUserId: "",
+        notifyContextToken: "",
       });
       const status = await channelAPI.getStatus("weixin-ilink");
       if (status) setWeixinIlinkStatus(status);
@@ -1156,15 +1194,54 @@ export default function EntryPage() {
                             state={channelState(weixinIlinkStatus(), weixinIlinkLoading())}
                             enabled={weixinIlinkStatus()?.status === "running"}
                             onToggle={handleWeixinIlinkToggle}
-                            toggleDisabled={weixinIlinkLoading() || !weixinIlinkConfig().botToken || !weixinIlinkConfig().accountId}
-                            toggleTitle={!weixinIlinkConfig().botToken || !weixinIlinkConfig().accountId ? t().channel.weixinIlinkLoginRequiredHint : undefined}
+                            toggleDisabled={weixinIlinkLoading() || !isWeixinIlinkConfigured()}
+                            toggleTitle={!isWeixinIlinkConfigured() ? t().channel.weixinIlinkLoginRequiredHint : undefined}
                             error={weixinIlinkStatus()?.status === "error" ? weixinIlinkStatus()?.error : undefined}
                             actions={<Show
-                              when={!!weixinIlinkConfig().botToken && !!weixinIlinkConfig().accountId}
+                              when={isWeixinIlinkConfigured()}
                               fallback={<button type="button" onClick={() => setWeixinIlinkLoginOpen(true)} class={channelButtonClass}>{t().channel.login}</button>}
                             >
                               <button type="button" onClick={handleWeixinIlinkLogout} disabled={weixinIlinkLoading()} class={`${channelButtonClass} text-red-600 dark:text-red-400`}>{t().channel.weixinIlinkLogout}</button>
                             </Show>}
+                            details={(
+                              <div class="space-y-1.5 text-xs">
+                                <div class="flex items-center justify-between gap-3">
+                                  <div class="min-w-0">
+                                    <p class="font-medium text-[var(--cm-text)]">{t().channel.weixinSessionNotifications}</p>
+                                    <p class="mt-0.5 text-[11px] leading-snug text-[var(--cm-text-muted)]">{t().channel.weixinSessionNotificationsDesc}</p>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    role="switch"
+                                    aria-checked={weixinIlinkConfig().sessionNotifications}
+                                    onClick={() => void handleWeixinNotifyToggle()}
+                                    class={`relative inline-flex h-6 w-10 shrink-0 rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none cursor-pointer ${
+                                      weixinIlinkConfig().sessionNotifications ? "bg-green-600" : "bg-gray-200 dark:bg-slate-700"
+                                    }`}
+                                  >
+                                    <span class="sr-only">{t().channel.weixinSessionNotifications}</span>
+                                    <span
+                                      class={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
+                                        weixinIlinkConfig().sessionNotifications ? "translate-x-4" : "translate-x-0"
+                                      }`}
+                                    />
+                                  </button>
+                                </div>
+                                <Show when={weixinIlinkConfig().sessionNotifications}>
+                                  <Show
+                                    when={weixinIlinkStatus()?.status === "running"}
+                                    fallback={<p class="text-[11px] text-amber-600 dark:text-amber-400">{t().channel.weixinIlinkLoginRequiredHint}</p>}
+                                  >
+                                    <Show
+                                      when={Boolean(weixinIlinkStatus()?.stats?.notificationReady) || weixinIlinkSecrets().includes("notifyContextToken") || Boolean(weixinIlinkConfig().notifyContextToken)}
+                                      fallback={<p class="text-[11px] text-amber-600 dark:text-amber-400">{t().channel.weixinNotificationActivateHint}</p>}
+                                    >
+                                      <p class="text-[11px] text-green-600 dark:text-green-400">{t().channel.weixinNotificationReadyHint}</p>
+                                    </Show>
+                                  </Show>
+                                </Show>
+                              </div>
+                            )}
                           />
                         </div>
                       </section>
@@ -1245,6 +1322,7 @@ export default function EntryPage() {
                     botToken: config.botToken,
                     accountId: config.accountId,
                     baseUrl: config.baseUrl,
+                    notifyUserId: config.notifyUserId,
                   };
                   await handleWeixinIlinkLoginSuccess(loginData);
                   setWeixinIlinkLoginOpen(false);

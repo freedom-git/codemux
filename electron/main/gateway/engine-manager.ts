@@ -47,6 +47,7 @@ import type {
   UnifiedSessionWorkspaceState,
   UnifiedSessionFilePreview,
   UnifiedSessionFileItem,
+  UnifiedSubagentPreview,
 } from "../../../src/types/unified";
 import { REASONING_EFFORT_VALUES } from "../../../src/types/unified";
 import { normalizeMessageToolDisplay, normalizeToolPartDisplay } from "../engines/tool-display";
@@ -439,6 +440,7 @@ export class EngineManager extends EventEmitter {
   }
 
   private applyCatalog(adapter: EngineAdapter, snapshot: EngineCatalogSnapshot): EngineCatalogSnapshot {
+    snapshot = { ...snapshot, sessions: snapshot.sessions.filter((session) => !session.parentId) };
     if (adapter.getCapabilities().hideArchivedSessions) {
       for (const session of snapshot.sessions) {
         if (!session.archived) continue;
@@ -682,7 +684,8 @@ export class EngineManager extends EventEmitter {
       }
     });
     adapter.on("session.removed", ({ sessionId }) => {
-      const conversationId = this.resolveConversationId(sessionId, adapter.engineType);
+      const conversationId = this.resolveConversationId(sessionId, adapter.engineType)
+        ?? conversationStore.findByEngineSession(sessionId, adapter.engineType)?.id;
       const conv = conversationId && conversationStore.get(conversationId);
       if (!conv) return;
       void this.purgeRemovedConversation(conv, "archived", conv.catalogSourceId ?? this.catalogSources.get(adapter.engineType))
@@ -3020,6 +3023,19 @@ export class EngineManager extends EventEmitter {
       kind: "modified",
       ...(diff.trim() ? { diff } : {}),
       content: fileContent.content,
+    };
+  }
+
+  async previewSessionSubagent(sessionId: string, taskId: string): Promise<UnifiedSubagentPreview> {
+    sessionId = conversationStore.resolveConversationId(sessionId);
+    const conv = conversationStore.get(sessionId);
+    if (!conv?.engineSessionId) throw new Error(`Session not found: ${sessionId}`);
+    const adapter = this.getAdapterForSession(sessionId);
+    const preview = await adapter.previewSessionSubagent(conv.engineSessionId, taskId);
+    if (!preview) throw new Error("Subagent preview is not available for this session.");
+    return {
+      ...preview,
+      messages: preview.messages.map((msg) => normalizeMessageToolDisplay(msg, conv.directory)),
     };
   }
 

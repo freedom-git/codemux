@@ -78,6 +78,12 @@ export interface ChannelAdapterEvents {
    * for surfacing in the UI.
    */
   "auth.expired": (payload: { reason: string; clearOptions?: Record<string, unknown> }) => void;
+  /**
+   * The adapter discovered or updated runtime option fields (e.g. a persistent
+   * recipient ID or context token) that should be saved to disk without
+   * triggering an adapter restart.
+   */
+  "options.updated": (optionsPatch: Record<string, unknown>) => void;
 }
 
 // Type-safe event emitter

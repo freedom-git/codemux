@@ -97,7 +97,7 @@ refresh the conversation before retrying instead of sending it twice.
 Above the prompt input, CodeMux also surfaces a compact single-row workspace bar
 for active tasks and session files:
 - **Todo progress** (`Tasks X/Y`, projected from structured todo tools and SQLite `todos` queries),
-- **Background work & subagents** (live status popover plus `vscode/stopBackgroundWork` termination), and
+- **Background work & subagents** (tool-spawned subagent chats with `origin.kind === "tool"` or `ahp-chat://subagent/` URIs are excluded from the top-level sidebar session list, while remaining inspectable on demand as read-only transcripts from the workspace bar popover alongside `vscode/stopBackgroundWork` termination), and
 - **Session changeset & artifacts** (`changeset/session` and `agentHost/sessionArtifacts`, with inline Diff, Markdown, Code, and Image previews via `resourceRead`).
 
 ## Offline, removal, and scope

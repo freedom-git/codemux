@@ -18,6 +18,7 @@ import { gateway, gatewayConnected, getAuthoritativeSessionActivity, hasAuthorit
 import { gatewayClient } from "../lib/gateway-client";
 import { observeBrowserResume } from "../lib/browser-resume";
 import { isDevTunnelLocation, probeTunnelAuth, triggerTunnelReauth, tunnelAuthRedirecting, tunnelAuthStatus } from "../lib/tunnel-auth";
+import { WebPushPromptBanner } from "../components/WebPushPromptBanner";
 import { compareParts, upsertPart } from "../lib/message-parts";
 import { ensureGatewayInitialized, refreshEngineConfigState } from "../lib/engine-bootstrap";
 import { logger } from "../lib/logger";
@@ -929,13 +930,20 @@ export default function Chat() {
 
   let stableScrollRafId: number | null = null;
   let settleBottomUntil = 0;
+  let userScrollIntentGeneration = 0;
+  const markUserScrollIntent = () => {
+    userScrollIntentGeneration++;
+  };
   const scrollToBottomStable = () => {
     const el = messagesRef();
     const sessionId = sessionStore.current;
     if (!el || disposed || userScrolledUp() || manualScrollPause) return;
     if (stableScrollRafId !== null) cancelAnimationFrame(stableScrollRafId);
+    const intentGen = userScrollIntentGeneration;
     settleBottomUntil = Date.now() + 800;
     el.scrollTop = el.scrollHeight;
+    lastScrollTop = el.scrollTop;
+    lastScrollHeight = el.scrollHeight;
     updateLastQuestionJumpState();
 
     let retries = 0;
@@ -945,9 +953,21 @@ export default function Chat() {
       const scrollTop = el.scrollTop;
       stableScrollRafId = requestAnimationFrame(() => {
         stableScrollRafId = null;
-        if (disposed || userScrolledUp() || messagesRef() !== el || sessionStore.current !== sessionId || el.scrollTop < scrollTop) return;
+        if (
+          disposed
+          || userScrolledUp()
+          || manualScrollPause
+          || userScrollIntentGeneration !== intentGen
+          || messagesRef() !== el
+          || sessionStore.current !== sessionId
+          || el.scrollTop < scrollTop
+        ) {
+          return;
+        }
         if (el.scrollHeight - el.scrollTop - el.clientHeight > 1) {
           el.scrollTop = el.scrollHeight;
+          lastScrollTop = el.scrollTop;
+          lastScrollHeight = el.scrollHeight;
           updateLastQuestionJumpState();
           recheck();
         } else {
@@ -985,6 +1005,7 @@ export default function Chat() {
     setUserScrolledUp(false);
   };
   const handleJumpButtonPointerDown = () => {
+    markUserScrollIntent();
     const el = messagesRef();
     if (!el || disposed) return;
     const frozenTop = el.scrollTop;
@@ -994,6 +1015,7 @@ export default function Chat() {
     });
   };
   const handleJumpToLatest = () => {
+    markUserScrollIntent();
     cancelLastQuestionScroll();
     resumeScrollFollowing();
     const el = messagesRef();
@@ -1042,12 +1064,14 @@ export default function Chat() {
     updateLastQuestionJumpState();
   };
   const handleJumpToLastQuestion = () => {
+    markUserScrollIntent();
     const el = messagesRef();
     const sessionId = sessionStore.current;
     if (!el || disposed) return;
     cancelLastQuestionScroll();
     const targetScrollTop = getLastQuestionScrollTarget(el);
     if (targetScrollTop === null) return;
+    const jumpIntentGen = userScrollIntentGeneration;
 
     settleBottomUntil = 0;
     streamScroll.cancel();
@@ -1069,7 +1093,7 @@ export default function Chat() {
       retries++;
       lastQuestionScrollRafId = requestAnimationFrame(() => {
         lastQuestionScrollRafId = null;
-        if (disposed || messagesRef() !== el || sessionStore.current !== sessionId) return;
+        if (disposed || messagesRef() !== el || sessionStore.current !== sessionId || userScrollIntentGeneration !== jumpIntentGen) return;
         const nextTarget = getLastQuestionScrollTarget(el);
         if (nextTarget !== null && Math.abs(el.scrollTop - nextTarget) > 2) {
           el.scrollTop = nextTarget;
@@ -1114,6 +1138,7 @@ export default function Chat() {
 
   let touchY: number | undefined;
   const handleTouchStart = (event: TouchEvent) => {
+    markUserScrollIntent();
     cancelLastQuestionScroll();
     momentumJump.release();
     touchY = event.touches[0]?.clientY;
@@ -1121,6 +1146,9 @@ export default function Chat() {
   const handleTouchMove = (event: TouchEvent) => {
     const nextY = event.touches[0]?.clientY;
     if (nextY !== undefined && touchY !== undefined) {
+      if (Math.abs(nextY - touchY) > 2) {
+        markUserScrollIntent();
+      }
       if (nextY - touchY > 2) {
         pauseScrollFollowing();
       } else if (touchY - nextY > 2) {
@@ -1136,9 +1164,13 @@ export default function Chat() {
     if (event.defaultPrevented) return;
     if (event.target instanceof Element && event.target.closest("input, textarea, select, button, a, summary, [contenteditable=true]")) return;
     if (["ArrowUp", "PageUp", "Home"].includes(event.key) || (event.key === " " && event.shiftKey)) {
+      markUserScrollIntent();
       pauseScrollFollowing();
-    } else if (event.key === "End" || (["ArrowDown", "PageDown", " "].includes(event.key) && isNearBottom())) {
-      resumeScrollFollowing();
+    } else if (["End", "ArrowDown", "PageDown", " "].includes(event.key)) {
+      markUserScrollIntent();
+      if (event.key === "End" || isNearBottom()) {
+        resumeScrollFollowing();
+      }
     }
   };
 
@@ -1149,7 +1181,7 @@ export default function Chat() {
     const content = messagesContentRef();
     if (!viewport || !content) return;
     const observer = new ResizeObserver(() => {
-      if (sending() || Date.now() < settleBottomUntil) {
+      if (!userScrolledUp() && !manualScrollPause && (sending() || Date.now() < settleBottomUntil)) {
         scheduleScrollToBottom();
       }
       updateLastQuestionJumpState();
@@ -1273,6 +1305,7 @@ export default function Chat() {
     const activityVersion = sessionActivityVersions.get(sessionId);
     const t0 = performance.now();
     logger.debug("[LoadMessages] Loading messages for session:", sessionId);
+    const intentGenAtLoad = userScrollIntentGeneration;
     const hadExisting = !!messageStore.message[sessionId]?.length;
     if (!hadExisting) setLoadingMessages(true);
 
@@ -1341,9 +1374,11 @@ export default function Chat() {
     } finally {
       if (!disposed && sessionStore.current === sessionId && sessionLoadVersions.get(sessionId) === version) {
         setLoadingMessages(false);
-        if (!options?.preserveScroll) {
+        if (!options?.preserveScroll && userScrollIntentGeneration === intentGenAtLoad) {
           setTimeout(() => {
-            if (!disposed && sessionStore.current === sessionId) scrollToBottomStable();
+            if (!disposed && sessionStore.current === sessionId && userScrollIntentGeneration === intentGenAtLoad) {
+              scrollToBottomStable();
+            }
           }, 100);
         }
       }
@@ -1674,17 +1709,41 @@ export default function Chat() {
 
       if (!needsSessionBootstrap) {
         logger.debug("[Init] Gateway already initialized, handlers refreshed (remount)");
+        const deepLinkSessionId = !isElectron() ? consumeUrlSessionParam() : null;
+        if (deepLinkSessionId && sessionStore.list.some((s) => s.id === deepLinkSessionId)) {
+          await handleSelectSession(deepLinkSessionId);
+          return;
+        }
         const currentSessionId = sessionStore.current;
+        const intentGenAtRemount = userScrollIntentGeneration;
+        const scrollAction = resolveRemountScroll(currentSessionId);
+        if (scrollAction.action === "restore") {
+          const pos = scrollAction.position;
+          requestAnimationFrame(() => {
+            if (disposed || sessionStore.current !== currentSessionId || userScrollIntentGeneration !== intentGenAtRemount) return;
+            const el = messagesRef();
+            if (el) {
+              el.scrollTop = pos;
+              lastScrollTop = el.scrollTop;
+              lastScrollHeight = el.scrollHeight;
+              if (isNearBottom()) resumeScrollFollowing();
+              else {
+                manualScrollPause = true;
+                setUserScrolledUp(true);
+              }
+              updateLastQuestionJumpState();
+            }
+          });
+        }
         if (currentSessionId && (!isElectron() || isAuthoritativeSession(currentSessionId))) {
           await loadSessionMessages(currentSessionId, { preserveScroll: true, refreshActivity: true });
           void resyncPending(currentSessionId);
         }
-        // Restore scroll position for the current session after route navigation
-        const scrollAction = resolveRemountScroll(sessionStore.current);
-        if (scrollAction.action === "restore") {
+        // Restore scroll position only if the user has not interacted during async sync
+        if (scrollAction.action === "restore" && userScrollIntentGeneration === intentGenAtRemount) {
           const pos = scrollAction.position;
           setTimeout(() => {
-            if (disposed || sessionStore.current !== currentSessionId) return;
+            if (disposed || sessionStore.current !== currentSessionId || userScrollIntentGeneration !== intentGenAtRemount) return;
             const el = messagesRef();
             if (el) {
               el.scrollTop = pos;
@@ -1798,8 +1857,11 @@ export default function Chat() {
             }
           }
 
-          // Restore last selected session from previous app launch
-          const lastSessionId = getSetting<string>("lastSessionId");
+          // Restore deep-linked session (e.g. from Web Push notification) or last selected session
+          const deepLinkSessionId = !isElectron() ? consumeUrlSessionParam() : null;
+          const lastSessionId = (deepLinkSessionId && sessionInfos.some(s => s.id === deepLinkSessionId))
+            ? deepLinkSessionId
+            : getSetting<string>("lastSessionId");
           if (lastSessionId && sessionInfos.some(s => s.id === lastSessionId)) {
             const lastSession = sessionInfos.find(s => s.id === lastSessionId)!;
 
@@ -1898,34 +1960,42 @@ export default function Chat() {
     // Authoritative engines always refresh because another client may have
     // changed the conversation. Ordinary engines retain instant cache switching.
     const existing = messageStore.message[sessionId];
+    const hadCachedMessages = Boolean(existing && existing.some(m => m.role === "user"));
     const scrollAction = resolveSessionSwitchScroll(sessionId);
-    if (!isElectron() || isAuthoritativeSession(sessionId) || !existing || !existing.some(m => m.role === "user")) {
+    const intentGenAtSwitch = ++userScrollIntentGeneration;
+    const applySwitchScroll = () => {
+      if (disposed || gen !== switchGeneration || sessionStore.current !== sessionId || userScrollIntentGeneration !== intentGenAtSwitch) {
+        return;
+      }
+      const el = messagesRef();
+      if (!el) return;
+      if (scrollAction.action === "restore") {
+        el.scrollTop = scrollAction.position;
+        lastScrollTop = el.scrollTop;
+        lastScrollHeight = el.scrollHeight;
+        if (isNearBottom()) resumeScrollFollowing();
+        else {
+          manualScrollPause = true;
+          setUserScrolledUp(true);
+        }
+        updateLastQuestionJumpState();
+      } else {
+        scrollToBottomStable();
+      }
+    };
+
+    // Position cached messages immediately so the user never sees a delayed jump
+    // if they start reading or tap "Last question" while background sync is in flight.
+    if (hadCachedMessages) {
+      requestAnimationFrame(applySwitchScroll);
+    }
+
+    if (!isElectron() || isAuthoritativeSession(sessionId) || !hadCachedMessages) {
       await loadSessionMessages(sessionId, { preserveScroll: true });
     }
-    if (gen === switchGeneration && sessionStore.current === sessionId) {
-      if (scrollAction.action === "restore") {
-        const pos = scrollAction.position;
-        setTimeout(() => {
-          if (gen !== switchGeneration || sessionStore.current !== sessionId) return;
-          const el = messagesRef();
-          if (el) {
-            el.scrollTop = pos;
-            lastScrollTop = el.scrollTop;
-            lastScrollHeight = el.scrollHeight;
-            if (isNearBottom()) resumeScrollFollowing();
-            else {
-              manualScrollPause = true;
-              setUserScrolledUp(true);
-            }
-            updateLastQuestionJumpState();
-          }
-        }, 100);
-      } else {
-        setTimeout(() => {
-          if (gen !== switchGeneration || sessionStore.current !== sessionId) return;
-          scrollToBottomStable();
-        }, 100);
-      }
+    if (gen === switchGeneration && sessionStore.current === sessionId && userScrollIntentGeneration === intentGenAtSwitch) {
+      requestAnimationFrame(applySwitchScroll);
+      setTimeout(applySwitchScroll, 80);
     }
 
     // Stale check: if the user has already switched to another session
@@ -2616,7 +2686,9 @@ export default function Chat() {
       }
     });
 
-    if (!userScrolledUp()) scheduleScrollToBottom();
+    if (sessionId && sessionId === sessionStore.current && !userScrolledUp() && !manualScrollPause) {
+      scheduleScrollToBottom();
+    }
   };
 
   /**
@@ -2678,7 +2750,9 @@ export default function Chat() {
       }
     });
 
-    if (!userScrolledUp()) scheduleScrollToBottom();
+    if (sessionId && sessionId === sessionStore.current && !userScrolledUp() && !manualScrollPause) {
+      scheduleScrollToBottom();
+    }
   };
 
   const handleMessagesUpdated = (updates: readonly UnifiedMessage[]) => {
@@ -3276,8 +3350,30 @@ export default function Chat() {
     registerTerminalActions(undefined);
   });
 
+  const consumeUrlSessionParam = (): string | null => {
+    try {
+      const url = new URL(window.location.href);
+      const requested = url.searchParams.get("session")?.trim();
+      if (!requested) return null;
+      url.searchParams.delete("session");
+      const cleanUrl = `${url.pathname}${url.search}${url.hash}`;
+      window.history.replaceState(window.history.state, "", cleanUrl);
+      return requested;
+    } catch {
+      return null;
+    }
+  };
+
   onMount(() => {
     if (isElectron()) return;
+    const handleSwMessage = (event: MessageEvent) => {
+      if (event.data?.type !== "CODEMUX_OPEN_SESSION") return;
+      const targetId = typeof event.data.sessionId === "string" ? event.data.sessionId.trim() : "";
+      if (targetId && targetId !== sessionStore.current) {
+        void handleSelectSession(targetId);
+      }
+    };
+    navigator.serviceWorker?.addEventListener("message", handleSwMessage);
     const resume = async () => {
       setWebRecovering(true);
       try {
@@ -3318,6 +3414,7 @@ export default function Chat() {
     window.addEventListener("storage", handleAuthStorage);
     onCleanup(() => {
       stopObserving();
+      navigator.serviceWorker?.removeEventListener("message", handleSwMessage);
       window.removeEventListener("online", handleNetworkChange);
       window.removeEventListener("offline", handleNetworkChange);
       window.removeEventListener("storage", handleAuthStorage);
@@ -3514,6 +3611,8 @@ export default function Chat() {
         </div>
       </Show>
 
+      <WebPushPromptBanner />
+
       <div class="flex flex-1 min-h-0 overflow-hidden">
 
       {/* Mobile Sidebar Overlay */}
@@ -3694,7 +3793,7 @@ export default function Chat() {
             {/* Scroll container is ALWAYS in the DOM so the virtualizer
                 maintains a stable reference to getScrollElement(). The loading
                 overlay is rendered on top without destroying the scroll div. */}
-              <div ref={setMessagesRef} onScroll={handleScroll} onWheel={(event) => { cancelLastQuestionScroll(); momentumJump.release(); if (event.deltaY < 0) pauseScrollFollowing(); else if (event.deltaY > 0 && isNearBottom()) resumeScrollFollowing(); }} onTouchStart={handleTouchStart} onTouchMove={handleTouchMove} onKeyDown={handleScrollKeyDown} class="conversation-viewport" tabIndex={0} role="region" aria-label={t().chat.conversationRegion} style={{ position: "relative" }}>
+              <div ref={setMessagesRef} onScroll={handleScroll} onWheel={(event) => { markUserScrollIntent(); cancelLastQuestionScroll(); momentumJump.release(); if (event.deltaY < 0) pauseScrollFollowing(); else if (event.deltaY > 0 && isNearBottom()) resumeScrollFollowing(); }} onTouchStart={handleTouchStart} onTouchMove={handleTouchMove} onKeyDown={handleScrollKeyDown} class="conversation-viewport" tabIndex={0} role="region" aria-label={t().chat.conversationRegion} style={{ position: "relative" }}>
                 {/* Loading overlay — covers scroll area during message load */}
                 <Show when={loadingMessages()}>
                   <div class="absolute inset-0 flex items-center justify-center z-10 bg-[var(--cm-surface)]/80">
@@ -3843,6 +3942,7 @@ export default function Chat() {
                       todos={currentTodos()}
                       isWorking={sending()}
                       onPreviewFile={(fileId) => gateway.previewSessionFile(sessionStore.current!, fileId)}
+                      onPreviewSubagent={(taskId) => gateway.previewSessionSubagent(sessionStore.current!, taskId)}
                       onStopTask={async (taskId) => {
                         const sid = sessionStore.current;
                         if (!sid) return;
@@ -3933,6 +4033,7 @@ export default function Chat() {
                             todos={currentTodos()}
                             isWorking={sending()}
                             onPreviewFile={(fileId) => gateway.previewSessionFile(sessionStore.current!, fileId)}
+                            onPreviewSubagent={(taskId) => gateway.previewSessionSubagent(sessionStore.current!, taskId)}
                             onStopTask={async (taskId) => {
                               const sid = sessionStore.current;
                               if (!sid) return;

@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { createPwaCacheManager, requestPwaClientVersion } from "../../../../src/web/pwa-cache-worker";
+import {
+  createPwaCacheManager,
+  handleWorkerNotificationClick,
+  handleWorkerPushEvent,
+  requestPwaClientVersion,
+} from "../../../../src/web/pwa-cache-worker";
 
 const current = "a".repeat(32);
 const old = "b".repeat(32);
@@ -106,3 +111,59 @@ describe("requestPwaClientVersion", () => {
     expect(await requestPwaClientVersion({ postMessage: () => { throw new Error("closed"); } })).toBeUndefined();
   });
 });
+
+describe("Web Push worker handlers", () => {
+  it("shows system notifications from encrypted push JSON and opens or focuses the target session on click", async () => {
+    const showNotification = vi.fn(async () => {});
+    const openWindow = vi.fn(async () => null);
+    const focus = vi.fn(async () => null);
+    const postMessage = vi.fn();
+
+    const workerNoClients: any = {
+      location: { origin },
+      registration: { scope: `${origin}/`, showNotification },
+      clients: {
+        matchAll: vi.fn(async () => []),
+        openWindow,
+      },
+    };
+
+    await handleWorkerPushEvent(workerNoClients, {
+      json: () => ({ title: "✅ Architecture Lab", body: "会话已完成", sessionId: "conv_123", tag: "tag-1" }),
+      text: () => "",
+    });
+    expect(showNotification).toHaveBeenCalledWith("✅ Architecture Lab", expect.objectContaining({
+      body: "会话已完成",
+      tag: "tag-1",
+      data: { url: "/chat?session=conv_123", sessionId: "conv_123" },
+    }));
+
+    const close1 = vi.fn();
+    await handleWorkerNotificationClick(workerNoClients, {
+      close: close1,
+      data: { url: "/chat?session=conv_123", sessionId: "conv_123" },
+    });
+    expect(close1).toHaveBeenCalledOnce();
+    expect(openWindow).toHaveBeenCalledWith(`${origin}/chat?session=conv_123`);
+
+    const workerWithOpenClient: any = {
+      location: { origin },
+      registration: { scope: `${origin}/`, showNotification },
+      clients: {
+        matchAll: vi.fn(async () => [{ id: "win-1", url: `${origin}/chat`, postMessage, focus }]),
+        openWindow,
+      },
+    };
+    const close2 = vi.fn();
+    await handleWorkerNotificationClick(workerWithOpenClient, {
+      close: close2,
+      data: { url: "/chat?session=conv_123", sessionId: "conv_123" },
+    });
+    expect(postMessage).toHaveBeenCalledWith(
+      { type: "CODEMUX_OPEN_SESSION", sessionId: "conv_123", url: "/chat?session=conv_123" },
+      [],
+    );
+    expect(focus).toHaveBeenCalledOnce();
+  });
+});
+

@@ -12,6 +12,7 @@ import {
   type ChannelInfo,
 } from "./channel-adapter";
 import type { WebhookServer } from "./webhook-server";
+import { getQrCode, pollQrStatus } from "./weixin-ilink/weixin-ilink-qr-flow";
 
 // --- Config persistence helpers ---
 
@@ -103,7 +104,34 @@ export class ChannelManager {
     adapter.on("auth.expired", (payload) => {
       void this.handleAuthExpired(type, payload?.clearOptions);
     });
+    adapter.on("options.updated", (optionsPatch) => {
+      this.persistAdapterOptions(type, optionsPatch);
+    });
     channelLog.info(`Registered channel adapter: ${type}`);
+  }
+
+  private persistAdapterOptions(type: string, optionsPatch: Record<string, unknown>): void {
+    try {
+      let config = this.configs.get(type);
+      if (!config) {
+        config = loadConfig(type) ?? {
+          type,
+          name: type,
+          enabled: false,
+          options: {},
+        };
+      }
+      config.options = {
+        ...(config.options ?? {}),
+        ...optionsPatch,
+      };
+      this.applyRuntimeOptions(config);
+      this.configs.set(type, config);
+      saveConfig(config);
+      channelLog.verbose(`Persisted runtime options for channel: ${type}`);
+    } catch (err) {
+      channelLog.error(`Failed to persist runtime options for '${type}':`, err);
+    }
   }
 
   private async handleAuthExpired(
@@ -322,6 +350,16 @@ export class ChannelManager {
       (adapter.constructor as { CLEARED_CREDENTIALS?: Record<string, unknown> })
         .CLEARED_CREDENTIALS ?? {};
     await this.updateConfig(type, { enabled: false, options: clearOptions });
+  }
+
+  /** Fetch a fresh WeChat iLink QR code (exposed for web/remote HTTP routes). */
+  getWeixinQrCode(baseUrl?: string) {
+    return getQrCode(baseUrl);
+  }
+
+  /** Poll scan status for a WeChat iLink QR code (exposed for web/remote HTTP routes). */
+  pollWeixinQrStatus(qrcode: string, baseUrl?: string) {
+    return pollQrStatus(qrcode, baseUrl);
   }
 
   /** Stop all channels (for app shutdown) */

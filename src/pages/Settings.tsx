@@ -6,6 +6,7 @@ import { ThemeSwitcher } from "../components/ThemeSwitcher";
 import ImportHistoryModal from "../components/ImportHistoryModal";
 import { ensureGatewayInitialized, refreshEngineConfigState } from "../lib/engine-bootstrap";
 import { ChannelManagementSettings } from "../components/ChannelManagementSettings";
+import { WebPushSettings } from "../components/WebPushSettings";
 import { TerminalSettingsSection } from "../components/TerminalSettingsSection";
 import { ProjectFilterSettings } from "../components/ProjectFilterSettings";
 import { SessionSourcesSettings } from "../components/SessionSourcesSettings";
@@ -35,7 +36,6 @@ export default function Settings() {
   const [logPath, setLogPath] = createSignal("");
   const [logLevel, setLogLevel] = createSignal("warn");
   const [showLogSection, setShowLogSection] = createSignal(isElectron());
-  const [showWebChannelSection, setShowWebChannelSection] = createSignal(false);
   const [conversationsPath, setConversationsPath] = createSignal("");
 
   // Update section state
@@ -219,8 +219,6 @@ export default function Settings() {
     } else {
       // Web mode: check host capabilities and localhost-only sections
       const localAccess = await Auth.isLocalAccess();
-      const serverMode = getSetting<boolean>("serverMode") === true;
-      setShowWebChannelSection(serverMode);
       if (localAccess) {
         setShowLogSection(true);
         try {
@@ -379,6 +377,16 @@ export default function Settings() {
             <li>
               <button onClick={() => document.getElementById("section-engines")?.scrollIntoView({ behavior: "smooth" })} class="w-full text-left block px-3 py-2 text-[13px] font-medium text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white hover:bg-gray-900/[0.04] dark:hover:bg-white/[0.05] rounded-lg transition-colors">
                 {t().engine.engines}
+              </button>
+            </li>
+            <li>
+              <button onClick={() => document.getElementById("section-push")?.scrollIntoView({ behavior: "smooth" })} class="w-full text-left block px-3 py-2 text-[13px] font-medium text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white hover:bg-gray-900/[0.04] dark:hover:bg-white/[0.05] rounded-lg transition-colors">
+                {t().webPush.sectionTitle}
+              </button>
+            </li>
+            <li>
+              <button onClick={() => document.getElementById("section-channels")?.scrollIntoView({ behavior: "smooth" })} class="w-full text-left block px-3 py-2 text-[13px] font-medium text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white hover:bg-gray-900/[0.04] dark:hover:bg-white/[0.05] rounded-lg transition-colors">
+                {t().channel.channels}
               </button>
             </li>
             <Show when={showLogSection()}>
@@ -819,9 +827,9 @@ export default function Settings() {
 
             <SessionSourcesSettings />
 
-            <Show when={!isElectron() && showWebChannelSection()}>
-              <ChannelManagementSettings />
-            </Show>
+            <WebPushSettings />
+
+            <ChannelManagementSettings />
 
             {/* Logging Section */}
             <Show when={showLogSection()}>
