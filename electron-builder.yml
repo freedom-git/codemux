@@ -6,7 +6,7 @@ directories:
 icon: public/assets/icon.png
 publish:
   provider: github
-  owner: realDuang
+  owner: freedom-git
   repo: codemux
 files:
   - out/**/*

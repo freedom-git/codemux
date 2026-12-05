@@ -1,6 +1,6 @@
 {
   "name": "codemux",
-  "version": "1.8.0",
+  "version": "1.8.1",
   "type": "module",
   "description": "A unified AI coding assistant client - access multiple AI coding engines from any device via desktop app or web interface",
   "author": "realDuang",
@@ -20,6 +20,7 @@
     "dist:mac:arm64": "TARGET_ARCH=arm64 bun scripts/predist.ts && bun run build && electron-builder --mac --arm64 --publish never",
     "dist:mac:x64": "TARGET_ARCH=x64 bun scripts/predist.ts && bun run build && electron-builder --mac --x64 --publish never",
     "dist:win": "bun scripts/predist.ts && bun run build && electron-builder --win --publish never",
+    "release:local": "bun scripts/release-local.ts",
     "typecheck": "tsc --noEmit",
     "media:readme": "node scripts/readme-media/capture.mjs",
     "codex:desktop:smoke": "bun scripts/codex-desktop-smoke.ts",

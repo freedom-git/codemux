@@ -29,7 +29,7 @@ export interface UpdateState {
 
 const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000; // 4 hours
 
-const GITHUB_RELEASES_URL = "https://github.com/realDuang/codemux/releases";
+const GITHUB_RELEASES_URL = "https://github.com/freedom-git/codemux/releases";
 
 function isCodeSignError(message: string): boolean {
   return /code.?sign/i.test(message) || message.includes("代码不含资源");

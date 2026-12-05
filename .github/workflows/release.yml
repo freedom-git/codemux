@@ -358,6 +358,7 @@ jobs:
   update-homebrew:
     name: Update Homebrew Tap
     needs: [check-version, release]
+    if: github.repository_owner == 'realDuang'
     runs-on: ubuntu-latest
 
     steps:

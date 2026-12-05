@@ -109,7 +109,7 @@ describe("UpdateManager.init", () => {
     updates.init();
     mocks.updater.emit("update-available", { version: release.version, releaseNotes: [{ version: "1.8.0", note: "note" }] });
     expect(mocks.window.webContents.send).toHaveBeenLastCalledWith("update:available", {
-      status: "available", version: "1.8.0", downloadUrl: "https://github.com/realDuang/codemux/releases/tag/v1.8.0",
+      status: "available", version: "1.8.0", downloadUrl: "https://github.com/freedom-git/codemux/releases/tag/v1.8.0",
     });
     expect(updates.getState()).not.toHaveProperty("releaseNotes");
     expect(mocks.updater.autoDownload).toBe(false);
@@ -192,7 +192,7 @@ describe("UpdateManager.getState", () => {
     updates.init();
     if (version) mocks.updater.emit("update-available", release);
     mocks.updater.emit("error", new Error(message));
-    expect(updates.getState()).toMatchObject({ status: "error", error: message, downloadUrl: `https://github.com/realDuang/codemux/releases/${suffix}` });
+    expect(updates.getState()).toMatchObject({ status: "error", error: message, downloadUrl: `https://github.com/freedom-git/codemux/releases/${suffix}` });
     expect(mocks.window.webContents.send).toHaveBeenLastCalledWith("update:error", updates.getState());
   });
 });
