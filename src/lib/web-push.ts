@@ -147,12 +147,37 @@ function arrayBufferToBase64Url(buf: ArrayBuffer | null): string {
 export async function ensurePushServiceWorker(): Promise<ServiceWorkerRegistration> {
   const existing = await navigator.serviceWorker.getRegistration("/");
   if (existing) {
+    void existing.update?.().catch(() => {});
     await navigator.serviceWorker.ready;
     return existing;
   }
   const registered = await navigator.serviceWorker.register("/codemux-push-sw.js", { scope: "/" });
   await navigator.serviceWorker.ready;
   return registered;
+}
+
+/**
+ * Clears the OS Home Screen / Dock app icon badge and resets the Service Worker's
+ * persisted unread push counter whenever the user opens or returns to CodeMux.
+ */
+export function clearWebPushAppBadge(): void {
+  if (isElectron() || typeof navigator === "undefined") return;
+  const nav = navigator as Navigator & { clearAppBadge?: () => Promise<void> };
+  try {
+    void nav.clearAppBadge?.().catch(() => {});
+  } catch {
+    // Ignore unsupported browsers
+  }
+  if ("serviceWorker" in navigator) {
+    try {
+      navigator.serviceWorker.controller?.postMessage({ type: "CODEMUX_CLEAR_BADGE" });
+      void navigator.serviceWorker.getRegistration?.("/")?.then((reg) => {
+        reg?.active?.postMessage({ type: "CODEMUX_CLEAR_BADGE" });
+      }).catch(() => {});
+    } catch {
+      // Ignore detached worker context
+    }
+  }
 }
 
 export async function getLocalPushSubscription(): Promise<PushSubscription | null> {

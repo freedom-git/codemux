@@ -98,8 +98,14 @@ interface PushWorkerClient extends PwaClient {
   navigate?(url: string): Promise<unknown>;
 }
 
+interface PwaWorkerNavigator {
+  setAppBadge?(contents?: number): Promise<void>;
+  clearAppBadge?(): Promise<void>;
+}
+
 interface PwaWorkerScope {
   location: { origin: string };
+  navigator?: PwaWorkerNavigator;
   registration: {
     scope: string;
     installing: unknown;
@@ -111,13 +117,75 @@ interface PwaWorkerScope {
     matchAll(options: { type: "window"; includeUncontrolled: boolean }): Promise<PushWorkerClient[]>;
     openWindow(url: string): Promise<unknown>;
   };
-  caches: CacheStorage;
+  caches?: Pick<CacheStorage, "open">;
   fetch(request: Request): Promise<Response>;
   codemuxCachedAsset(request: Request): Promise<Response>;
   addEventListener(type: string, listener: (event: any) => void): void;
 }
 
-export function handleWorkerPushEvent(worker: PwaWorkerScope, rawData: { json(): unknown; text(): string } | undefined): Promise<void> {
+const BADGE_CACHE_NAME = "codemux-app-badge-v1";
+const BADGE_STATE_URL = "https://codemux.badge/state";
+let badgeMutationQueue: Promise<unknown> = Promise.resolve();
+
+function enqueueBadgeMutation<T>(fn: () => Promise<T>): Promise<T> {
+  const next = badgeMutationQueue.then(fn, fn);
+  badgeMutationQueue = next.then(() => undefined, () => undefined);
+  return next;
+}
+
+async function readPersistedBadgeCount(worker: Pick<PwaWorkerScope, "caches">): Promise<number> {
+  if (!worker.caches?.open) return 0;
+  try {
+    const cache = await worker.caches.open(BADGE_CACHE_NAME);
+    const res = await cache.match(BADGE_STATE_URL);
+    if (!res) return 0;
+    const parsed = (await res.json()) as { count?: unknown };
+    return typeof parsed?.count === "number" && Number.isFinite(parsed.count) && parsed.count > 0
+      ? Math.floor(parsed.count)
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+async function writePersistedBadgeCount(worker: Pick<PwaWorkerScope, "caches">, count: number): Promise<void> {
+  if (!worker.caches?.open) return;
+  try {
+    const cache = await worker.caches.open(BADGE_CACHE_NAME);
+    await cache.put(
+      BADGE_STATE_URL,
+      new Response(JSON.stringify({ count }), { headers: { "Content-Type": "application/json" } }),
+    );
+  } catch {
+    // Ignore storage quota or private-mode restrictions.
+  }
+}
+
+export function incrementWorkerAppBadge(worker: Pick<PwaWorkerScope, "caches" | "navigator">): Promise<number> {
+  return enqueueBadgeMutation(async () => {
+    const nextCount = (await readPersistedBadgeCount(worker)) + 1;
+    await writePersistedBadgeCount(worker, nextCount);
+    try {
+      await worker.navigator?.setAppBadge?.(nextCount);
+    } catch {
+      // Ignore unsupported platforms.
+    }
+    return nextCount;
+  });
+}
+
+export function clearWorkerAppBadge(worker: Pick<PwaWorkerScope, "caches" | "navigator">): Promise<void> {
+  return enqueueBadgeMutation(async () => {
+    await writePersistedBadgeCount(worker, 0);
+    try {
+      await worker.navigator?.clearAppBadge?.();
+    } catch {
+      // Ignore unsupported platforms.
+    }
+  });
+}
+
+export async function handleWorkerPushEvent(worker: PwaWorkerScope, rawData: { json(): unknown; text(): string } | undefined): Promise<void> {
   let payload: PushNotificationData = {};
   if (rawData) {
     try {
@@ -132,14 +200,17 @@ export function handleWorkerPushEvent(worker: PwaWorkerScope, rawData: { json():
   const title = payload.title?.trim() || "CodeMux";
   const body = payload.body?.trim() || "";
   const url = payload.url || (payload.sessionId ? `/chat?session=${encodeURIComponent(payload.sessionId)}` : "/chat");
-  return worker.registration.showNotification(title, {
-    body,
-    icon: "/assets/favicon-192.png",
-    badge: "/assets/favicon-192.png",
-    tag: payload.tag || "codemux-notification",
-    renotify: true,
-    data: { url, sessionId: payload.sessionId },
-  });
+  await Promise.all([
+    worker.registration.showNotification(title, {
+      body,
+      icon: "/assets/favicon-192.png",
+      badge: "/assets/favicon-192.png",
+      tag: payload.tag || "codemux-notification",
+      renotify: true,
+      data: { url, sessionId: payload.sessionId },
+    }),
+    incrementWorkerAppBadge(worker),
+  ]);
 }
 
 export async function handleWorkerNotificationClick(
@@ -147,6 +218,7 @@ export async function handleWorkerNotificationClick(
   notification: { close(): void; data?: { url?: string; sessionId?: string } },
 ): Promise<void> {
   notification.close();
+  await clearWorkerAppBadge(worker);
   const relUrl = notification.data?.url
     || (notification.data?.sessionId ? `/chat?session=${encodeURIComponent(notification.data.sessionId)}` : "/chat");
   const targetUrl = new URL(relUrl, worker.location.origin).href;
@@ -172,7 +244,7 @@ export async function handleWorkerNotificationClick(
 
 // This file is compiled as a classic importScripts helper, not imported by pages.
 if (typeof self !== "undefined" && "registration" in self) {
-  const worker = self as unknown as PwaWorkerScope;
+  const worker = self as unknown as PwaWorkerScope & { caches: CacheStorage };
   const manager = createPwaCacheManager(__PWA_BUILD_ID__, {
     origin: worker.location.origin,
     scope: worker.registration.scope,
@@ -190,6 +262,7 @@ if (typeof self !== "undefined" && "registration" in self) {
   worker.addEventListener("message", (event) => {
     if (event.data?.type === "CODEMUX_PWA_VERSION_REQUEST") event.ports?.[0]?.postMessage({ buildId: __PWA_BUILD_ID__ });
     if (event.data?.type === "CODEMUX_PWA_CLIENT_READY") event.waitUntil(cleanup());
+    if (event.data?.type === "CODEMUX_CLEAR_BADGE") event.waitUntil(clearWorkerAppBadge(worker));
   });
   worker.addEventListener("push", (event) => {
     event.waitUntil(handleWorkerPushEvent(worker, event.data));

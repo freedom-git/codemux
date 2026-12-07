@@ -1,10 +1,74 @@
 /* CodeMux lightweight Web Push Service Worker (used when VitePWA sw.js is not active, e.g. dev server). */
+const BADGE_CACHE_NAME = "codemux-app-badge-v1";
+const BADGE_STATE_URL = "https://codemux.badge/state";
+let badgeQueue = Promise.resolve();
+
+function enqueueBadge(fn) {
+  const next = badgeQueue.then(fn, fn);
+  badgeQueue = next.then(() => undefined, () => undefined);
+  return next;
+}
+
+async function readBadgeCount() {
+  if (typeof caches === "undefined" || !caches.open) return 0;
+  try {
+    const cache = await caches.open(BADGE_CACHE_NAME);
+    const res = await cache.match(BADGE_STATE_URL);
+    if (!res) return 0;
+    const parsed = await res.json();
+    return typeof parsed?.count === "number" && Number.isFinite(parsed.count) && parsed.count > 0
+      ? Math.floor(parsed.count)
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+async function writeBadgeCount(count) {
+  if (typeof caches === "undefined" || !caches.open) return;
+  try {
+    const cache = await caches.open(BADGE_CACHE_NAME);
+    await cache.put(
+      BADGE_STATE_URL,
+      new Response(JSON.stringify({ count }), { headers: { "Content-Type": "application/json" } }),
+    );
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function incrementAppBadge() {
+  return enqueueBadge(async () => {
+    const nextCount = (await readBadgeCount()) + 1;
+    await writeBadgeCount(nextCount);
+    if (self.navigator && typeof self.navigator.setAppBadge === "function") {
+      await self.navigator.setAppBadge(nextCount).catch(() => {});
+    }
+    return nextCount;
+  });
+}
+
+function clearAppBadge() {
+  return enqueueBadge(async () => {
+    await writeBadgeCount(0);
+    if (self.navigator && typeof self.navigator.clearAppBadge === "function") {
+      await self.navigator.clearAppBadge().catch(() => {});
+    }
+  });
+}
+
 self.addEventListener("install", () => {
   self.skipWaiting();
 });
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(self.clients.claim());
+});
+
+self.addEventListener("message", (event) => {
+  if (event.data && event.data.type === "CODEMUX_CLEAR_BADGE") {
+    event.waitUntil(clearAppBadge());
+  }
 });
 
 self.addEventListener("push", (event) => {
@@ -21,14 +85,17 @@ self.addEventListener("push", (event) => {
   const body = (payload.body && String(payload.body).trim()) || "";
   const url = payload.url || (payload.sessionId ? `/chat?session=${encodeURIComponent(payload.sessionId)}` : "/chat");
   event.waitUntil(
-    self.registration.showNotification(title, {
-      body,
-      icon: "/assets/favicon-192.png",
-      badge: "/assets/favicon-192.png",
-      tag: payload.tag || "codemux-notification",
-      renotify: true,
-      data: { url, sessionId: payload.sessionId },
-    }),
+    Promise.all([
+      self.registration.showNotification(title, {
+        body,
+        icon: "/assets/favicon-192.png",
+        badge: "/assets/favicon-192.png",
+        tag: payload.tag || "codemux-notification",
+        renotify: true,
+        data: { url, sessionId: payload.sessionId },
+      }),
+      incrementAppBadge(),
+    ]),
   );
 });
 
@@ -41,6 +108,7 @@ self.addEventListener("notificationclick", (event) => {
   const targetUrl = new URL(relUrl, self.location.origin).href;
   event.waitUntil(
     (async () => {
+      await clearAppBadge();
       const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
       for (const client of clients) {
         if (client.url && new URL(client.url).origin === self.location.origin) {

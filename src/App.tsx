@@ -16,6 +16,7 @@ import Chat from "./pages/Chat";
 import { LocalServerManager } from "./desktop/LocalServerManager";
 import { initialLocalServerView, observeLocalServer, receiveLocalServerState, type LocalServerAction } from "./desktop/local-server-state";
 import type { LocalServerState } from "../shared/local-server-types";
+import { clearWebPushAppBadge } from "./lib/web-push";
 
 const PageFallback = () => (
   <div class="fixed inset-0 flex items-center justify-center bg-gray-50 dark:bg-slate-950">
@@ -33,15 +34,41 @@ function ServiceWorkerNavigationBridge(props: ParentProps) {
   const navigate = useNavigate();
   onMount(() => {
     if (isElectron() || typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
+
+    const clearIfVisible = () => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") {
+        clearWebPushAppBadge();
+      }
+    };
+    clearIfVisible();
+    // Refresh the active push Service Worker script so new capabilities take effect seamlessly.
+    void navigator.serviceWorker.getRegistration("/").then((reg) => reg?.update?.()).catch(() => {});
+
     const handleMessage = (event: MessageEvent) => {
       if (event.data?.type !== "CODEMUX_OPEN_SESSION") return;
+      clearWebPushAppBadge();
       const sessionId = typeof event.data.sessionId === "string" ? event.data.sessionId.trim() : "";
       if (window.location.pathname !== "/chat") {
         navigate(sessionId ? `/chat?session=${encodeURIComponent(sessionId)}` : "/chat");
       }
     };
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") {
+        clearWebPushAppBadge();
+        void navigator.serviceWorker.getRegistration("/").then((reg) => reg?.update?.()).catch(() => {});
+      }
+    };
+
     navigator.serviceWorker.addEventListener("message", handleMessage);
-    onCleanup(() => navigator.serviceWorker.removeEventListener("message", handleMessage));
+    document.addEventListener("visibilitychange", handleVisibility);
+    window.addEventListener("focus", clearIfVisible);
+    window.addEventListener("pageshow", clearIfVisible);
+    onCleanup(() => {
+      navigator.serviceWorker.removeEventListener("message", handleMessage);
+      document.removeEventListener("visibilitychange", handleVisibility);
+      window.removeEventListener("focus", clearIfVisible);
+      window.removeEventListener("pageshow", clearIfVisible);
+    });
   });
   return <>{props.children}</>;
 }

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  clearWorkerAppBadge,
   createPwaCacheManager,
   handleWorkerNotificationClick,
   handleWorkerPushEvent,
@@ -164,6 +165,66 @@ describe("Web Push worker handlers", () => {
       [],
     );
     expect(focus).toHaveBeenCalledOnce();
+  });
+
+  it("increments persisted app badge count across pushes (1, 2, 3) and clears back to 0 on click or clear", async () => {
+    const badgeStorage = new Map<string, Response>();
+    const setAppBadge = vi.fn(async () => {});
+    const clearAppBadge = vi.fn(async () => {});
+    const showNotification = vi.fn(async () => {});
+
+    const makeWorkerInstance = (): any => ({
+      location: { origin },
+      navigator: { setAppBadge, clearAppBadge },
+      registration: { scope: `${origin}/`, showNotification },
+      caches: {
+        open: vi.fn(async () => ({
+          match: vi.fn(async (url: string) => badgeStorage.get(url)?.clone()),
+          put: vi.fn(async (url: string, res: Response) => {
+            badgeStorage.set(url, res.clone());
+          }),
+        })),
+      },
+      clients: {
+        matchAll: vi.fn(async () => []),
+        openWindow: vi.fn(async () => null),
+      },
+    });
+
+    // Push #1 on worker isolate 1 -> badge 1
+    await handleWorkerPushEvent(makeWorkerInstance(), {
+      json: () => ({ title: "Done 1", sessionId: "s1" }),
+      text: () => "",
+    });
+    // Push #2 & #3 on freshly restarted worker isolates -> badge 2, then 3
+    await handleWorkerPushEvent(makeWorkerInstance(), {
+      json: () => ({ title: "Done 2", sessionId: "s2" }),
+      text: () => "",
+    });
+    await handleWorkerPushEvent(makeWorkerInstance(), {
+      json: () => ({ title: "Done 3", sessionId: "s3" }),
+      text: () => "",
+    });
+
+    expect(setAppBadge.mock.calls.map((c) => c[0])).toEqual([1, 2, 3]);
+
+    // Clicking a notification clears badge and resets counter to 0
+    await handleWorkerNotificationClick(makeWorkerInstance(), {
+      close: vi.fn(),
+      data: { sessionId: "s3" },
+    });
+    expect(clearAppBadge).toHaveBeenCalledTimes(1);
+
+    // Next push starts cleanly from 1 again
+    await handleWorkerPushEvent(makeWorkerInstance(), {
+      json: () => ({ title: "Done 4", sessionId: "s4" }),
+      text: () => "",
+    });
+    expect(setAppBadge).toHaveBeenLastCalledWith(1);
+
+    // Foreground CODEMUX_CLEAR_BADGE helper also resets to 0
+    await clearWorkerAppBadge(makeWorkerInstance());
+    expect(clearAppBadge).toHaveBeenCalledTimes(2);
   });
 });
 
