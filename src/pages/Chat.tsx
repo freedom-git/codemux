@@ -3428,7 +3428,7 @@ export default function Chat() {
   });
 
   return (
-    <div class="flex flex-col h-screen h-[100dvh] bg-[var(--cm-canvas)] font-sans text-gray-900 dark:text-gray-100 overflow-hidden relative">
+    <div class="flex flex-col h-dvh bg-[var(--cm-canvas)] font-sans text-gray-900 dark:text-gray-100 overflow-hidden relative">
 
       {/* Unified Titlebar — 40px, spans full width */}
       <div
@@ -3622,7 +3622,7 @@ export default function Chat() {
       {/* Sidebar - Desktop: Static, Mobile: Drawer */}
       <aside
         class={`
-          fixed md:static inset-y-0 left-0 z-30 ${isSidebarCollapsed() ? "md:w-14" : "w-72"} bg-[var(--cm-canvas)] border-r border-[var(--cm-hairline)] transform transition-[width,transform] duration-300 ease-in-out flex flex-col justify-between
+          absolute md:static inset-y-0 left-0 z-30 ${isSidebarCollapsed() ? "md:w-14" : "w-72"} bg-[var(--cm-canvas)] border-r border-[var(--cm-hairline)] transform transition-[width,transform] duration-300 ease-in-out flex flex-col justify-between
           ${isSidebarOpen() ? "translate-x-0 w-72" : "-translate-x-full md:translate-x-0"}
         `}
       >

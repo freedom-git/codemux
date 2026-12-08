@@ -206,6 +206,56 @@ body {
   }
 }
 
+/* ── Web / Mobile Viewport Lock (non-Electron browsers & PWAs) ── */
+.web-client,
+.web-client body {
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: var(--color-background);
+}
+
+.web-client #root {
+  position: fixed;
+  top: var(--web-viewport-offset-top, 0px);
+  left: var(--web-viewport-offset-left, 0px);
+  width: var(--web-viewport-width, 100%);
+  height: var(--web-viewport-height, 100dvh);
+  display: flex;
+  flex-direction: column;
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.web-client.web-keyboard-open #root {
+  padding-bottom: 0px;
+}
+
+.web-client #root > .h-dvh,
+.web-client #root > .h-screen {
+  height: auto;
+  flex: 1 1 0%;
+  min-height: 0;
+}
+
+@media (max-width: 640px) {
+  .web-client input,
+  .web-client textarea,
+  .web-client select {
+    font-size: max(16px, 1em);
+  }
+
+  /* Connection feedback must not cover the mobile send button. */
+  .web-client [data-component="notification-toasts"] {
+    top: calc(var(--web-viewport-offset-top, 0px) + env(safe-area-inset-top, 0px) + 56px);
+    bottom: auto;
+    left: 12px;
+    right: 12px;
+    max-width: none;
+  }
+}
+
 /* Electron title bar safe area — macOS + Windows */
 .electron-macos .electron-safe-top,
 .electron-windows .electron-safe-top {

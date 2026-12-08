@@ -68,6 +68,11 @@
   background: var(--conversation-bg);
 }
 
+/* .web-client #root already accounts for safe-area-inset-bottom once. */
+.web-client .conversation-composer {
+  padding-bottom: 0.75rem;
+}
+
 .conversation-composer::before {
   content: "";
   position: absolute;

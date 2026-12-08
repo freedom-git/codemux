@@ -2,8 +2,11 @@ import { render } from "solid-js/web";
 import App from "./App";
 import "./index.css";
 import { logger } from "./lib/logger";
+import { initWebViewport } from "./lib/web-viewport";
 
 logger.info("🚀 CodeMux starting...");
+
+initWebViewport();
 
 const root = document.getElementById("root");
 

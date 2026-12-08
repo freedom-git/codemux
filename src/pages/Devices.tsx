@@ -226,7 +226,7 @@ export default function Devices() {
   };
 
   return (
-    <div class="flex flex-col h-screen bg-[var(--cm-canvas)] font-sans text-gray-900 dark:text-gray-100">
+    <div class="flex flex-col h-dvh overflow-hidden bg-[var(--cm-canvas)] font-sans text-gray-900 dark:text-gray-100">
       {/* Unified Titlebar */}
       <div
         class="w-full flex-shrink-0 flex items-center px-2.5 border-b border-[var(--cm-hairline)] bg-[var(--cm-canvas)] electron-drag-region electron-titlebar-pad-left electron-titlebar-pad-right"
