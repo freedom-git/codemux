@@ -84,12 +84,15 @@ self.addEventListener("push", (event) => {
   const title = (payload.title && String(payload.title).trim()) || "CodeMux";
   const body = (payload.body && String(payload.body).trim()) || "";
   const url = payload.url || (payload.sessionId ? `/chat?session=${encodeURIComponent(payload.sessionId)}` : "/chat");
+  const iconUrl = self.location && /\.devtunnels\.ms$/i.test(self.location.hostname)
+    ? "https://gcore.jsdelivr.net/gh/freedom-git/codemux@release/public/assets/favicon-192.png"
+    : "/assets/favicon-192.png";
   event.waitUntil(
     Promise.all([
       self.registration.showNotification(title, {
         body,
-        icon: "/assets/favicon-192.png",
-        badge: "/assets/favicon-192.png",
+        icon: iconUrl,
+        badge: iconUrl,
         tag: payload.tag || "codemux-notification",
         renotify: true,
         data: { url, sessionId: payload.sessionId },

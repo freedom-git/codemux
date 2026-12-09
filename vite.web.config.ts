@@ -59,9 +59,9 @@ export default defineConfig({
         background_color: "#f8fafc",
         theme_color: "#f8fafc",
         icons: [
-          { src: "/assets/favicon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
-          { src: "/assets/favicon-512.png", sizes: "512x512", type: "image/png", purpose: "any" },
-          { src: "/assets/pwa-maskable-512.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
+          { src: "https://gcore.jsdelivr.net/gh/freedom-git/codemux@release/public/assets/favicon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
+          { src: "https://gcore.jsdelivr.net/gh/freedom-git/codemux@release/public/assets/favicon-512.png", sizes: "512x512", type: "image/png", purpose: "any" },
+          { src: "https://gcore.jsdelivr.net/gh/freedom-git/codemux@release/public/assets/pwa-maskable-512.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
         ],
       },
       workbox: {

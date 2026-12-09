@@ -226,5 +226,35 @@ describe("Web Push worker handlers", () => {
     await clearWorkerAppBadge(makeWorkerInstance());
     expect(clearAppBadge).toHaveBeenCalledTimes(2);
   });
+
+  it("uses cookie-free public icon URL on private devtunnels.ms origins and local asset path otherwise", async () => {
+    const showNotification = vi.fn(async () => {});
+    const makeWorker = (workerOrigin: string): any => ({
+      location: { origin: workerOrigin },
+      registration: { scope: `${workerOrigin}/`, showNotification },
+      clients: {
+        matchAll: vi.fn(async () => []),
+        openWindow: vi.fn(async () => null),
+      },
+    });
+
+    await handleWorkerPushEvent(makeWorker("https://codemux.example"), {
+      json: () => ({ title: "Local" }),
+      text: () => "",
+    });
+    expect(showNotification).toHaveBeenLastCalledWith("Local", expect.objectContaining({
+      icon: "/assets/favicon-192.png",
+      badge: "/assets/favicon-192.png",
+    }));
+
+    await handleWorkerPushEvent(makeWorker("https://spv8g8tp-8233.jpe1.devtunnels.ms"), {
+      json: () => ({ title: "Tunnel" }),
+      text: () => "",
+    });
+    expect(showNotification).toHaveBeenLastCalledWith("Tunnel", expect.objectContaining({
+      icon: "https://gcore.jsdelivr.net/gh/freedom-git/codemux@release/public/assets/favicon-192.png",
+      badge: "https://gcore.jsdelivr.net/gh/freedom-git/codemux@release/public/assets/favicon-192.png",
+    }));
+  });
 });
 

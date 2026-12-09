@@ -200,11 +200,21 @@ export async function handleWorkerPushEvent(worker: PwaWorkerScope, rawData: { j
   const title = payload.title?.trim() || "CodeMux";
   const body = payload.body?.trim() || "";
   const url = payload.url || (payload.sessionId ? `/chat?session=${encodeURIComponent(payload.sessionId)}` : "/chat");
+  const isDevTunnel = (() => {
+    try {
+      return /\.devtunnels\.ms$/i.test(new URL(worker.location.origin).hostname);
+    } catch {
+      return false;
+    }
+  })();
+  const iconUrl = isDevTunnel
+    ? "https://gcore.jsdelivr.net/gh/freedom-git/codemux@release/public/assets/favicon-192.png"
+    : "/assets/favicon-192.png";
   await Promise.all([
     worker.registration.showNotification(title, {
       body,
-      icon: "/assets/favicon-192.png",
-      badge: "/assets/favicon-192.png",
+      icon: iconUrl,
+      badge: iconUrl,
       tag: payload.tag || "codemux-notification",
       renotify: true,
       data: { url, sessionId: payload.sessionId },

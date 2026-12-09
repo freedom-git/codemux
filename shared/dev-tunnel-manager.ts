@@ -21,6 +21,7 @@ export interface DevTunnelManagerOptions {
   saveSettings: (patch: Record<string, unknown>) => void | Promise<void>;
   getPath?: () => string | undefined;
   command?: (executable: string, args: string[], options: DevTunnelCommandOptions) => Promise<string>;
+  healthCheckIntervalMs?: number;
 }
 
 export function devTunnelOrigin(value: string, port: number): string | undefined {
@@ -167,13 +168,53 @@ export class DevTunnelManager {
       ...CODEMUX_TUNNEL_LABELS.flatMap(label => ["--add-labels", label]),
       "--host-header", "unchanged", "--origin-header", "unchanged",
     ]);
+    const healthIntervalMs = this.options.healthCheckIntervalMs ?? 60_000;
     for (let attempt = 0; ; attempt++) {
       signal.throwIfAborted();
       this.publish({ status: "starting", url: "", phase: "connecting", startTime: Date.now() });
       const deadline = new AbortController();
-      const joined = AbortSignal.any([signal, deadline.signal]);
+      const healthAbort = new AbortController();
+      const runCleanup = new AbortController();
+      const joined = AbortSignal.any([signal, deadline.signal, healthAbort.signal]);
       let ready = false;
+      let healthFatalError: unknown;
+      let watchdog: Promise<void> | undefined;
       const timer = setTimeout(() => deadline.abort(), 60_000);
+
+      const startWatchdog = () => {
+        if (healthIntervalMs <= 0 || watchdog) return;
+        const probeSignal = AbortSignal.any([signal, runCleanup.signal]);
+        watchdog = (async () => {
+          let zeroHostStrikes = 0;
+          while (!probeSignal.aborted) {
+            const waitMs = zeroHostStrikes > 0 ? Math.min(10_000, healthIntervalMs) : healthIntervalMs;
+            await delay(waitMs, undefined, { signal: probeSignal });
+            try {
+              const shown = parseJson<{ tunnel?: TunnelDetails }>(
+                await this.command(executable, ["show", id, "--json"], { signal: probeSignal, timeout: 15_000 }),
+              );
+              if (shown.tunnel?.hostConnections === 0) {
+                zeroHostStrikes++;
+                if (zeroHostStrikes >= 2) {
+                  healthAbort.abort();
+                  return;
+                }
+              } else if (typeof shown.tunnel?.hostConnections === "number" && shown.tunnel.hostConnections > 0) {
+                zeroHostStrikes = 0;
+              }
+            } catch (err) {
+              if (probeSignal.aborted) return;
+              if (err instanceof DevTunnelError && err.code === "DEVTUNNEL_LOGIN_REQUIRED") {
+                healthFatalError = err;
+                healthAbort.abort();
+                return;
+              }
+              // Ignore transient CLI/network errors during background health probes.
+            }
+          }
+        })().catch(() => undefined);
+      };
+
       try {
         await this.command(executable, ["host", id, "--host-header", "unchanged", "--origin-header", "unchanged"], {
           signal: joined, timeout: 0,
@@ -186,17 +227,32 @@ export class DevTunnelManager {
               ready = true;
               clearTimeout(timer);
               this.publish({ status: "running", url, startTime: this.info.startTime });
+              startWatchdog();
             }
           },
         });
         if (!signal.aborted) throw new DevTunnelError("DEVTUNNEL_DISCONNECTED", "Dev Tunnels disconnected.");
       } catch (error) {
         if (signal.aborted) throw error;
+        if (healthFatalError) throw healthFatalError;
         if (deadline.signal.aborted) throw new DevTunnelError("DEVTUNNEL_TIMEOUT", "Dev Tunnels did not become ready in time.");
-        if (attempt >= 2 || error instanceof DevTunnelError && error.code === "DEVTUNNEL_LOGIN_REQUIRED") throw error;
+        if (error instanceof DevTunnelError && error.code === "DEVTUNNEL_LOGIN_REQUIRED") throw error;
+        if (ready) {
+          // A session that was previously healthy resets the startup retry budget so long-lived
+          // hosts recover indefinitely from silent relay drops or periodic disconnects.
+          attempt = -1;
+          this.publish({ status: "starting", url: "", phase: "connecting" });
+          await delay(1000, undefined, { signal });
+          continue;
+        }
+        if (attempt >= 2) throw error;
         this.publish({ status: "starting", url: "", phase: "connecting" });
         await delay(1000 * 2 ** attempt, undefined, { signal });
-      } finally { clearTimeout(timer); }
+      } finally {
+        clearTimeout(timer);
+        runCleanup.abort();
+        await watchdog;
+      }
     }
     } catch (error) {
       if (error instanceof DevTunnelError && error.code === "DEVTUNNEL_LOGIN_REQUIRED" && activeKey) {

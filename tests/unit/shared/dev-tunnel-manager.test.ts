@@ -6,7 +6,7 @@ const PORT = 8233;
 const URL = "https://codemux-test-8233.jpe1.devtunnels.ms";
 const managers: DevTunnelManager[] = [];
 
-function fixture() {
+function fixture(extraOptions?: { healthCheckIntervalMs?: number }) {
   let settings: Record<string, unknown> = {};
   const user = { status: "Logged in", provider: "microsoft", objectId: "test-owner", tenantId: "test-tenant" };
   const tunnels: { tunnelId: string; ports: { portNumber: number; portUri?: string }[]; hostConnections?: number }[] = [];
@@ -37,7 +37,13 @@ function fixture() {
     return "{}";
   });
   const saveSettings = vi.fn(async patch => { settings = { ...settings, ...patch }; });
-  const manager = new DevTunnelManager({ loadSettings: () => settings, saveSettings, getPath: () => "devtunnel", command });
+  const manager = new DevTunnelManager({
+    loadSettings: () => settings,
+    saveSettings,
+    getPath: () => "devtunnel",
+    command,
+    ...extraOptions,
+  });
   managers.push(manager);
   return {
     manager, command, saveSettings, tunnels, user,
@@ -236,6 +242,61 @@ describe("DevTunnelManager", () => {
     await host.manager.start(PORT, { access: "private" }, true);
     await vi.waitFor(() => expect(host.hosting()).toBeDefined());
     expect(host.calls().some(args => args[1] === "login")).toBe(false);
+    host.ready();
+    expect(host.manager.getInfo()).toMatchObject({ status: "running", url: URL });
+  });
+
+  it("auto-restarts a zombie devtunnel host when cloud hostConnections drops to 0 twice in a row", async () => {
+    const host = fixture({ healthCheckIntervalMs: 15 });
+    await host.manager.start(PORT, { access: "private" }, true);
+    await vi.waitFor(() => expect(host.hosting()).toBeDefined());
+    const firstHosting = host.hosting()!;
+    host.tunnels[0].hostConnections = 1;
+    host.ready();
+    expect(host.manager.getInfo()).toMatchObject({ status: "running", url: URL });
+
+    // Simulate silent relay disconnect (process stays alive, cloud reports hostConnections: 0)
+    host.tunnels[0].hostConnections = 0;
+    await vi.waitFor(() => expect(firstHosting.signal.aborted).toBe(true), { timeout: 3000 });
+
+    // Wait for automatic host respawn (~1s delay) and re-readiness
+    await vi.waitFor(() => {
+      const hostCalls = host.calls().filter(args => args[0] === "host");
+      expect(hostCalls.length).toBeGreaterThanOrEqual(2);
+      expect(host.hosting()).not.toBe(firstHosting);
+    }, { timeout: 3000 });
+
+    host.tunnels[0].hostConnections = 1;
+    host.ready();
+    expect(host.manager.getInfo()).toMatchObject({ status: "running", url: URL });
+  });
+
+  it("resets retry budget after healthy sessions so >3 multi-day disconnects still recover", async () => {
+    const host = fixture({ healthCheckIntervalMs: 0 });
+    const original = host.command.getMockImplementation()!;
+    let endCurrentHost: (() => void) | undefined;
+    host.command.mockImplementation(async (exe, args, options) => {
+      if (args[0] === "host") {
+        const p = original(exe, args, options);
+        return new Promise<string>((resolve, reject) => {
+          endCurrentHost = () => resolve("");
+          p.catch(reject);
+        });
+      }
+      return original(exe, args, options);
+    });
+
+    await host.manager.start(PORT, { access: "private" }, true);
+    for (let cycle = 0; cycle < 4; cycle++) {
+      await vi.waitFor(() => expect(host.hosting()).toBeDefined(), { timeout: 3000 });
+      host.ready();
+      expect(host.manager.getInfo()).toMatchObject({ status: "running", url: URL });
+      const prevHostCount = host.calls().filter(args => args[0] === "host").length;
+      endCurrentHost?.();
+      await vi.waitFor(() => {
+        expect(host.calls().filter(args => args[0] === "host").length).toBe(prevHostCount + 1);
+      }, { timeout: 3000 });
+    }
     host.ready();
     expect(host.manager.getInfo()).toMatchObject({ status: "running", url: URL });
   });
